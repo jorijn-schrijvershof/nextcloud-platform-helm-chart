@@ -1,0 +1,89 @@
+{{- include "nextcloud.validateMetrics" . -}}
+{{- if .Values.metrics.enabled -}}
+{{- $component := "metrics" -}}
+{{- $w := include "nextcloud.mergeWorkload" (dict "Root" . "Component" $component) | fromYaml -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "nextcloud.componentName" (dict "Root" . "Component" $component) }}
+  labels:
+    {{- include "nextcloud.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/component: {{ $component }}
+  {{- with include "nextcloud.commonAnnotations" . }}
+  annotations:
+    {{- . | nindent 4 }}
+  {{- end }}
+spec:
+  replicas: {{ $w.replicas }}
+  {{- with $w.strategy }}
+  strategy:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "nextcloud.selectorLabels" (dict "Root" . "Component" $component) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "nextcloud.selectorLabels" (dict "Root" . "Component" $component) | nindent 8 }}
+        {{- with $w.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with $w.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      {{- include "nextcloud.podSpec" (dict "Root" . "Component" $component) | nindent 6 }}
+      {{- with include "nextcloud.extraInitContainers" (dict "Root" . "Component" $component) }}
+      initContainers:
+        {{- . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: exporter
+          image: {{ include "nextcloud.metricsImage" . }}
+          imagePullPolicy: {{ $w.image.pullPolicy }}
+          # Per-container override: runs as nobody (65534); upstream image uses
+          # nobody and the exporter needs no privileged ops or writeable paths.
+          securityContext:
+            runAsUser: {{ $w.runAsUser }}
+            runAsGroup: {{ $w.runAsUser }}
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+            seccompProfile: { type: RuntimeDefault }
+            readOnlyRootFilesystem: true
+          ports:
+            - { name: http, containerPort: 9205, protocol: TCP }
+          {{- include "nextcloud.probes" (dict "Root" . "Component" $component "Defaults" (dict
+                "startup"   (dict "httpGet" (dict "path" "/metrics" "port" "http") "periodSeconds" 5  "failureThreshold" 3)
+                "liveness"  (dict "httpGet" (dict "path" "/metrics" "port" "http") "periodSeconds" 30 "failureThreshold" 3)
+                "readiness" (dict "httpGet" (dict "path" "/metrics" "port" "http") "periodSeconds" 30 "failureThreshold" 3))) | nindent 10 }}
+          resources:
+            {{- toYaml $w.resources | nindent 12 }}
+          env:
+            - name: NEXTCLOUD_SERVER
+              value: {{ .Values.metrics.nextcloudUrl | default (printf "http://%s.%s.svc.%s" (include "nextcloud.componentName" (dict "Root" . "Component" "web")) .Release.Namespace .Values.global.clusterDomain) | quote }}
+            - name: NEXTCLOUD_AUTH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.serverinfo.tokenSecret.secretName }}
+                  key: {{ .Values.serverinfo.tokenSecret.key }}
+            - name: NEXTCLOUD_INFO_APPS
+              value: {{ .Values.metrics.infoApps | quote }}
+            - name: NEXTCLOUD_INFO_UPDATE
+              value: {{ .Values.metrics.infoUpdate | quote }}
+            {{- with include "nextcloud.extraEnv" (dict "Root" . "Component" $component) }}
+            {{- . | nindent 12 }}
+            {{- end }}
+          {{- with include "nextcloud.extraVolumeMounts" (dict "Root" . "Component" $component) }}
+          volumeMounts:
+            {{- . | nindent 12 }}
+          {{- end }}
+        {{- with include "nextcloud.extraContainers" (dict "Root" . "Component" $component) }}
+        {{- . | nindent 8 }}
+        {{- end }}
+      {{- with include "nextcloud.extraVolumes" (dict "Root" . "Component" $component) }}
+      volumes:
+        {{- . | nindent 8 }}
+      {{- end }}
+{{- end -}}

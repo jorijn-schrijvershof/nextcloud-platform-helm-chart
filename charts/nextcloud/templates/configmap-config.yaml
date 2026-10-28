@@ -1,0 +1,111 @@
+{{- include "nextcloud.validate" . -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "nextcloud.fullname" . }}-config
+  labels:
+    {{- include "nextcloud.commonLabels" . | nindent 4 }}
+  {{- if .Values.gitops.argocd.enabled }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "-20"
+  {{- end }}
+data:
+  # Nextcloud evaluates every *.config.php with a fresh $CONFIG, then merges
+  # each resulting array at the top level in filename order.
+  reverseproxy.config.php: |
+    <?php
+    $CONFIG = array_merge($CONFIG ?? [], [
+      'trusted_proxies' => [
+        {{- range .Values.trustedProxies }}
+        {{ include "nextcloud.phpString" . }},
+        {{- end }}
+      ],
+      'overwrite.cli.url' => {{ include "nextcloud.phpString" (printf "https://%s" .Values.publicHost) }},
+      'forwarded_for_headers' => ['HTTP_X_FORWARDED_FOR'],
+    ]);
+
+  apps.config.php: |
+    <?php
+    $CONFIG = array_merge($CONFIG ?? [], [
+      'appstoreenabled'   => false,
+      'updatechecker'     => false,
+      // We bypass the upstream entrypoint, which normally seeds apps_paths.
+      // Without this, NC only scans /var/www/html/apps/ and ignores anything
+      // baked into custom_apps/, so `occ app:enable <baked-app>` falls back
+      // to the disabled appstore and errors out.
+      'apps_paths' => [
+        ['path' => '/var/www/html/apps',        'url' => '/apps',        'writable' => false],
+        ['path' => '/var/www/html/custom_apps', 'url' => '/custom_apps', 'writable' => true],
+      ],
+      'enable_previews' => {{ ternary "true" "false" .Values.previews.enabled }},
+      {{- if eq .Values.previews.providers.mode "imaginaryOnly" }}
+      'enabledPreviewProviders' => [
+        'OC\Preview\Imaginary',
+        'OC\Preview\ImaginaryPDF',
+      ],
+      'preview_imaginary_url' => {{ include "nextcloud.phpString" (include "nextcloud.previews.imaginaryUrl" .) }},
+      {{- else if eq .Values.previews.providers.mode "custom" }}
+      'enabledPreviewProviders' => [
+        {{- range .Values.previews.providers.custom }}
+        {{ include "nextcloud.phpString" . }},
+        {{- end }}
+      ],
+      {{- end }}
+      {{- if .Values.collabora.url }}
+      'collabora_public_url' => {{ include "nextcloud.phpString" .Values.collabora.url }},
+      {{- end }}
+    ]);
+    {{- if .Values.userOidc.enrichLoginIdTokenWithUserinfo }}
+    // user_oidc reads this system config. When nextcloudConfig.extra adds
+    // sibling user_oidc keys, the last-loaded extra file carries this
+    // chart-owned subpath forward too.
+    $CONFIG['user_oidc'] = array_merge(
+      $CONFIG['user_oidc'] ?? [],
+      [
+        'enrich_login_id_token_with_userinfo' => true,
+      ],
+    );
+    {{- end }}
+
+  logging.config.php: |
+    <?php
+    $CONFIG = array_merge($CONFIG ?? [], [
+      'log_type'  => 'errorlog',
+      'loglevel'  => 2,
+    ]);
+    {{- if .Values.logging.adminAudit.enabled }}
+    // admin_audit emits at INFO. When nextcloudConfig.extra adds sibling
+    // conditions, the last-loaded extra file carries this chart-owned apps
+    // condition forward too. Audit output uses the container-native backend.
+    $CONFIG['log.condition'] = array_merge(
+      $CONFIG['log.condition'] ?? [],
+      [
+        'apps' => array_values(array_unique(array_merge(
+          $CONFIG['log.condition']['apps'] ?? [],
+          ['admin_audit'],
+        ))),
+      ],
+    );
+    $CONFIG['log_type_audit'] = 'errorlog';
+    {{- end }}
+
+  backgroundjobs.config.php: |
+    <?php
+    // `| int` forces a bare integer literal — NC reads this via
+    // getSystemValueInt, and an unquoted 0 (midnight UTC) must survive.
+    $CONFIG = array_merge($CONFIG ?? [], [
+      'maintenance_window_start' => {{ .Values.maintenanceWindowStart | int }},
+    ]);
+
+  localization.config.php: |
+    <?php
+    $CONFIG = array_merge($CONFIG ?? [], [
+      {{- with .Values.defaultPhoneRegion }}
+      'default_phone_region' => {{ include "nextcloud.phpString" . }},
+      {{- end }}
+    ]);
+
+  {{- with .Values.nextcloudConfig.extra }}
+  zz-extra.config.php: |
+    {{- include "nextcloud.extraConfigPhp" $ | nindent 4 }}
+  {{- end }}

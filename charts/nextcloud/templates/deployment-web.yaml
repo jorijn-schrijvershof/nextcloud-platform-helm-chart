@@ -1,0 +1,145 @@
+{{- include "nextcloud.validate" . -}}
+{{- $component := "web" -}}
+{{- $w := include "nextcloud.mergeWorkload" (dict "Root" . "Component" $component) | fromYaml -}}
+{{- $fpmProbeCommand := list "php" "-r" "$s=@fsockopen('127.0.0.1',9000,$errno,$errstr,1); if (!$s) { exit(1); } fclose($s);" -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "nextcloud.componentName" (dict "Root" . "Component" $component) }}
+  labels:
+    {{- include "nextcloud.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/component: {{ $component }}
+  {{- with include "nextcloud.commonAnnotations" . }}
+  annotations:
+    {{- . | nindent 4 }}
+  {{- end }}
+spec:
+  replicas: {{ $w.replicas }}
+  strategy:
+    {{- toYaml $w.strategy | nindent 4 }}
+  selector:
+    matchLabels:
+      {{- include "nextcloud.selectorLabels" (dict "Root" . "Component" $component) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "nextcloud.selectorLabels" (dict "Root" . "Component" $component) | nindent 8 }}
+        {{- with $w.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        checksum/config:   {{ include (print $.Template.BasePath "/configmap-config.yaml") . | sha256sum }}
+        checksum/rendered: {{ include (print $.Template.BasePath "/configmap-rendered-config.yaml") . | sha256sum }}
+        checksum/nginx:    {{ include (print $.Template.BasePath "/configmap-nginx.yaml") . | sha256sum }}
+        checksum/php-ini:  {{ include (print $.Template.BasePath "/configmap-php-ini.yaml") . | sha256sum }}
+        {{- with $w.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- include "nextcloud.podSpec" (dict "Root" . "Component" $component) | nindent 6 }}
+      initContainers:
+        {{- include "nextcloud.renderConfigInitContainer" . | nindent 8 }}
+        # nginx and php-fpm need to see the same /var/www/html. The image bakes
+        # the codebase at /usr/src/nextcloud; this init container materializes
+        # it into a shared emptyDir that both containers then mount as their
+        # web root.
+        - name: copy-webroot
+          image: {{ include "nextcloud.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["sh","-c"]
+          args:
+            # rsync -rlD avoids -a's time/perm preservation. fsGroup'd emptyDirs
+            # refuse mtime/mode updates on the target root since the container
+            # user doesn't own the volume, so the cheaper recursive copy is
+            # what we need here.
+            #
+            # The upstream image ships *.config.php files (apcu, upgrade-disable-web,
+            # …) that *reassign* $CONFIG instead of merging. Nextcloud loads files
+            # alphabetically, so a single one of those clobbers every previously
+            # loaded key. Strip them — the chart's subPath mounts overlay only the
+            # files we control with proper additive merges.
+            - rsync -rlD /usr/src/nextcloud/ /webroot/ && rm -f /webroot/config/*.config.php && ls /webroot/ | head -3
+          volumeMounts:
+            - { name: webroot, mountPath: /webroot }
+          securityContext:
+            {{- /* copy-webroot needs to write to the webroot emptyDir; that's
+                  a volume not the rootFS. Container rootFS can stay read-only. */}}
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+            readOnlyRootFilesystem: true
+        {{- with include "nextcloud.extraInitContainers" (dict "Root" . "Component" $component) }}
+        {{- . | nindent 8 }}
+        {{- end }}
+      containers:
+        - name: php-fpm
+          image: {{ include "nextcloud.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- include "nextcloud.containerCommon" (dict "Root" . "Component" $component) | nindent 10 }}
+          ports:
+            - { name: fpm, containerPort: 9000, protocol: TCP }
+          {{- with include "nextcloud.extraEnv" (dict "Root" . "Component" $component) }}
+          env:
+            {{- . | nindent 12 }}
+          {{- end }}
+          {{- include "nextcloud.probes" (dict "Root" . "Component" $component "Defaults" (dict
+                "liveness"  (dict "exec" (dict "command" $fpmProbeCommand) "initialDelaySeconds" 60 "periodSeconds" 30 "failureThreshold" 5)
+                "readiness" (dict "exec" (dict "command" $fpmProbeCommand) "initialDelaySeconds" 10 "periodSeconds" 5  "failureThreshold" 3)
+                "startup"   (dict "exec" (dict "command" $fpmProbeCommand) "periodSeconds" 5 "failureThreshold" 60))) | nindent 10 }}
+          resources:
+            {{- toYaml $w.resources | nindent 12 }}
+          volumeMounts:
+            - { name: webroot, mountPath: /var/www/html }
+            {{- include "nextcloud.configVolumeMounts" . | nindent 12 }}
+            {{- include "nextcloud.fpmVolumeMounts" . | nindent 12 }}
+            {{- include "nextcloud.scratchVolumeMounts" . | nindent 12 }}
+            {{- with include "nextcloud.extraVolumeMounts" (dict "Root" . "Component" $component) }}
+            {{- . | nindent 12 }}
+            {{- end }}
+        - name: nginx
+          image: {{ include "nextcloud.nginxImage" . }}
+          imagePullPolicy: {{ .Values.web.nginx.image.pullPolicy }}
+          # Nginx-unprivileged image runs as UID 101. Override pod-level
+          # runAsUser per container.
+          securityContext:
+            runAsUser: 101
+            runAsGroup: 101
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+            seccompProfile: { type: RuntimeDefault }
+            # readOnlyRootFilesystem on nginx works because the image's
+            # default temp paths (/var/cache/nginx/*_temp) are remapped to
+            # /tmp/nginx-* via configmap-nginx.yaml. Without those overrides
+            # nginx would fail to start (ngx_create_paths fires mkdir on the
+            # registered temp paths unconditionally).
+            readOnlyRootFilesystem: true
+          ports:
+            - { name: http, containerPort: 8080, protocol: TCP }
+          {{- include "nextcloud.renderProbes" (dict "Defaults" (dict
+                "liveness"  (dict "httpGet" (dict "path" "/healthz" "port" "http") "initialDelaySeconds" 60 "periodSeconds" 30 "failureThreshold" 5)
+                "readiness" (dict "httpGet" (dict "path" "/healthz" "port" "http") "initialDelaySeconds" 10 "periodSeconds" 5  "failureThreshold" 3)
+                "startup"   (dict "httpGet" (dict "path" "/healthz" "port" "http") "periodSeconds" 5 "failureThreshold" 60))
+              "Overrides" $w.nginx.probes) | nindent 10 }}
+          resources:
+            {{- toYaml $w.nginx.resources | nindent 12 }}
+          volumeMounts:
+            - name: nginx-conf
+              mountPath: /etc/nginx/nginx.conf
+              subPath: nginx.conf
+              readOnly: true
+            - { name: webroot,   mountPath: /var/www/html, readOnly: true }
+            - { name: nginx-tmp, mountPath: /tmp }
+        {{- with include "nextcloud.extraContainers" (dict "Root" . "Component" $component) }}
+        {{- . | nindent 8 }}
+        {{- end }}
+      volumes:
+        - name: nginx-conf
+          configMap:
+            name: {{ include "nextcloud.fullname" . }}-nginx
+        - name: webroot
+          emptyDir: { sizeLimit: 2Gi }
+        - name: nginx-tmp
+          emptyDir: { sizeLimit: 64Mi }
+        {{- include "nextcloud.configVolumes" . | nindent 8 }}
+        {{- with include "nextcloud.extraVolumes" (dict "Root" . "Component" $component) }}
+        {{- . | nindent 8 }}
+        {{- end }}

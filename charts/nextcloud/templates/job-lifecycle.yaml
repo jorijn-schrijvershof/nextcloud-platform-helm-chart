@@ -1,0 +1,162 @@
+{{- $component := "lifecycle" -}}
+{{- $w := include "nextcloud.mergeWorkload" (dict "Root" . "Component" $component) | fromYaml -}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "nextcloud.lifecycleJobName" . }}
+  labels:
+    {{- include "nextcloud.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/component: {{ $component }}
+  annotations:
+    {{- include "nextcloud.lifecycleHookAnnotations" . | nindent 4 }}
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: {{ .Values.jobs.lifecycle.activeDeadlineSeconds }}
+  template:
+    metadata:
+      labels:
+        {{- include "nextcloud.selectorLabels" (dict "Root" . "Component" $component) | nindent 8 }}
+        {{- with $w.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with $w.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      restartPolicy: Never
+      # Keep the dedicated upgrade ServiceAccount until the RBAC resource names
+      # are renamed in the follow-up lifecycle RBAC task.
+      serviceAccountName: {{ include "nextcloud.fullname" . }}-upgrade
+      {{- with $w.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      {{- with $w.runtimeClassName }}
+      runtimeClassName: {{ . }}
+      {{- end }}
+      {{- with $w.imagePullSecrets }}
+      imagePullSecrets:
+      {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $w.podSecurityContext }}
+      securityContext:
+      {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $w.nodeSelector }}
+      nodeSelector:
+      {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $w.tolerations }}
+      tolerations:
+      {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $w.affinity }}
+      affinity:
+      {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $w.topologySpread }}
+      topologySpreadConstraints:
+      {{- range $i, $rule := . }}
+      - {{- if not $rule.labelSelector }}
+        labelSelector:
+          matchLabels:
+            {{- include "nextcloud.selectorLabels" (dict "Root" $ "Component" $component) | nindent 12 }}
+        {{- end }}
+        {{- toYaml $rule | nindent 8 }}
+      {{- end }}
+      {{- end }}
+      initContainers:
+        {{- include "nextcloud.waitForDbInitContainer" . | nindent 8 }}
+        {{- include "nextcloud.renderConfigInitContainer" . | nindent 8 }}
+        {{- include "nextcloud.prepWritableConfigInitContainer" (dict "Root" . "MarkInstalledFalse" false) | nindent 8 }}
+        {{- with include "nextcloud.extraInitContainers" (dict "Root" . "Component" $component) }}
+        {{- . | nindent 8 }}
+        {{- end }}
+      containers:
+        - name: lifecycle
+          image: {{ include "nextcloud.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- include "nextcloud.containerCommon" (dict "Root" . "Component" $component) | nindent 10 }}
+          command: ["/usr/local/bin/nc-lifecycle.sh"]
+          env:
+            - name: NAMESPACE
+              value: {{ .Release.Namespace | quote }}
+            - name: WEB_NAME
+              value: {{ include "nextcloud.componentName" (dict "Root" . "Component" "web") | quote }}
+            - name: PREVIEW_CRON_NAME
+              value: {{ include "nextcloud.componentName" (dict "Root" . "Component" "preview") | quote }}
+            - name: PREVIEW_GENERATOR_MODE
+              value: {{ .Values.previews.generator.mode | quote }}
+            - name: NOTIFY_PUSH_NAME
+              value: {{ include "nextcloud.componentName" (dict "Root" . "Component" "notify-push") | quote }}
+            - name: CRON_NAME
+              value: {{ include "nextcloud.componentName" (dict "Root" . "Component" "cron") | quote }}
+            - name: DB_TOUCHING_POD_SELECTOR
+              value: "app.kubernetes.io/instance={{ .Release.Name }},app.kubernetes.io/component in (web,notify-push)"
+            - name: CRON_JOB_SELECTOR
+              value: "app.kubernetes.io/instance={{ .Release.Name }},app.kubernetes.io/component=cron"
+            - name: PREVIEW_JOB_SELECTOR
+              value: "app.kubernetes.io/instance={{ .Release.Name }},app.kubernetes.io/component=preview"
+            - name: CRON_DRAIN_TIMEOUT_SECONDS
+              value: {{ .Values.jobs.upgrade.cronDrainTimeoutSeconds | quote }}
+            - name: NC_DB_HOST
+              valueFrom: { secretKeyRef: { name: {{ .Values.database.secretKeys.host.secretName }}, key: {{ .Values.database.secretKeys.host.key }} } }
+            - name: NC_DB_PORT
+              valueFrom: { secretKeyRef: { name: {{ .Values.database.secretKeys.port.secretName }}, key: {{ .Values.database.secretKeys.port.key }} } }
+            - name: NC_DB_NAME
+              valueFrom: { secretKeyRef: { name: {{ .Values.database.secretKeys.name.secretName }}, key: {{ .Values.database.secretKeys.name.key }} } }
+            - name: NC_DB_USER
+              valueFrom: { secretKeyRef: { name: {{ .Values.database.secretKeys.user.secretName }}, key: {{ .Values.database.secretKeys.user.key }} } }
+            - name: NC_DB_PASSWORD
+              valueFrom: { secretKeyRef: { name: {{ .Values.database.secretKeys.password.secretName }}, key: {{ .Values.database.secretKeys.password.key }} } }
+            {{- if .Values.serverinfo.tokenSecret.secretName }}
+            - name: SERVERINFO_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.serverinfo.tokenSecret.secretName }}
+                  key: {{ .Values.serverinfo.tokenSecret.key }}
+            {{- end }}
+            {{- with include "nextcloud.extraEnv" (dict "Root" . "Component" $component) }}
+            {{- . | nindent 12 }}
+            {{- end }}
+          resources:
+            {{- toYaml $w.resources | nindent 12 }}
+          volumeMounts:
+            - { name: config-writable, mountPath: /var/www/html/config }
+            {{- include "nextcloud.phpIniVolumeMounts" . | nindent 12 }}
+            - { name: kube-cache,      mountPath: /var/www/.kube }
+            {{- include "nextcloud.secretVolumeMount" . | nindent 12 }}
+            {{- include "nextcloud.scratchVolumeMounts" . | nindent 12 }}
+            {{- with include "nextcloud.extraVolumeMounts" (dict "Root" . "Component" $component) }}
+            {{- . | nindent 12 }}
+            {{- end }}
+        {{- with include "nextcloud.extraContainers" (dict "Root" . "Component" $component) }}
+        {{- . | nindent 8 }}
+        {{- end }}
+      volumes:
+        - name: config-tpl
+          configMap:
+            name: {{ include "nextcloud.fullname" . }}-rendered-config
+            defaultMode: 0755
+        - name: config-rendered
+          emptyDir: { sizeLimit: 1Mi }
+        - name: config-static
+          configMap:
+            name: {{ include "nextcloud.fullname" . }}-config
+        - name: config-writable
+          emptyDir: { sizeLimit: 1Mi }
+        - name: php-ini
+          configMap:
+            name: {{ include "nextcloud.fullname" . }}-php-ini
+        - name: php-conf-d-rendered
+          emptyDir: { sizeLimit: 64Ki }
+        - name: kube-cache
+          emptyDir: { sizeLimit: 16Mi }
+        - name: scratch-tmp
+          emptyDir: { sizeLimit: {{ .Values.php.tmpSizeLimit }} }
+        - name: scratch-data
+          emptyDir: { sizeLimit: 1Gi }
+        {{- include "nextcloud.secretVolume" . | nindent 8 }}
+        {{- with include "nextcloud.extraVolumes" (dict "Root" . "Component" $component) }}
+        {{- . | nindent 8 }}
+        {{- end }}

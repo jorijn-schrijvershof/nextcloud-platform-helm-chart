@@ -1,0 +1,170 @@
+suite: rendered-config-file-secrets
+release: { name: t, namespace: nc }
+templates:
+  - configmap-rendered-config.yaml
+values:
+  - ../ci/values-minimal.yaml
+tests:
+  - it: database config reads secrets from files
+    template: configmap-rendered-config.yaml
+    asserts:
+      - matchRegex:
+          path: data["database.config.php.tpl"]
+          pattern: "file_get_contents\\('/nc-secrets/db/password'\\)"
+      - notMatchRegex:
+          path: data["database.config.php.tpl"]
+          pattern: "'pgsql_ssl'"
+
+  - it: instance config reads secrets from files
+    template: configmap-rendered-config.yaml
+    asserts:
+      - matchRegex:
+          path: data["instance.config.php.tpl"]
+          pattern: "file_get_contents\\('/nc-secrets/instance/secret'\\)"
+  - it: s3 config parses endpoint with parse_url
+    template: configmap-rendered-config.yaml
+    asserts:
+      - matchRegex:
+          path: data["s3.config.php.tpl"]
+          pattern: "parse_url"
+      - matchRegex:
+          path: data["s3.config.php.tpl"]
+          pattern: "'use_nextcloud_bundle'\\s*=>\\s*true"
+  - it: render.sh no longer lists secret subst vars
+    template: configmap-rendered-config.yaml
+    asserts:
+      - notMatchRegex:
+          path: data["render.sh"]
+          pattern: "NC_DB_PASSWORD"
+  - it: URL-encodes Redis session auth query parameter
+    template: configmap-rendered-config.yaml
+    asserts:
+      - matchRegex:
+          path: data["render.sh"]
+          pattern: "rawurlencode"
+      - matchRegex:
+          path: data["render.sh"]
+          pattern: 'NC_REDIS_PASSWORD_ENC=\$\(urlencode "\$NC_REDIS_PASSWORD"\)'
+      - matchRegex:
+          path: data["render.sh"]
+          pattern: 'session.save_path = "tcp://%s:%s\?auth=%s&database=1"'
+      - matchRegex:
+          path: data["render.sh"]
+          pattern: '"\$NC_REDIS_HOST" "\$NC_REDIS_PORT" "\$NC_REDIS_PASSWORD_ENC"'
+  - it: Redis TLS session path uses tls scheme and verified stream options
+    template: configmap-rendered-config.yaml
+    set:
+      redis.tls.enabled: true
+    asserts:
+      - matchRegex:
+          path: data["render.sh"]
+          pattern: 'redis_session_host="\$NC_REDIS_HOST"'
+      - matchRegex:
+          path: data["render.sh"]
+          pattern: 'redis_session_host="tls://\$redis_session_host"'
+      - matchRegex:
+          path: data["render.sh"]
+          pattern: 'session.save_path = "%s:%s\?auth=%s&database=1&stream\[cafile\]=/etc/ssl/certs/ca-certificates\.crt&stream\[verify_peer\]=1&stream\[verify_peer_name\]=1"'
+  - it: Redis TLS session path strips Redis schemes before adding tls scheme
+    template: configmap-rendered-config.yaml
+    set:
+      redis.tls.enabled: true
+    asserts:
+      - matchRegex:
+          path: data["render.sh"]
+          pattern: 'case "\$redis_session_host" in'
+      - matchRegex:
+          path: data["render.sh"]
+          pattern: 'redis://\*\) redis_session_host="\$\{redis_session_host#redis://\}" ;;'
+      - matchRegex:
+          path: data["render.sh"]
+          pattern: 'rediss://\*\) redis_session_host="\$\{redis_session_host#rediss://\}" ;;'
+      - matchRegex:
+          path: data["render.sh"]
+          pattern: 'tls://\*\) redis_session_host="\$\{redis_session_host#tls://\}" ;;'
+      - matchRegex:
+          path: data["render.sh"]
+          pattern: 'redis_session_host="tls://\$redis_session_host"'
+      - notMatchRegex:
+          path: data["render.sh"]
+          pattern: 'tls://tls://|tls://redis://|tls://rediss://'
+  - it: uses APCu for local cache and Redis for distributed cache and locking
+    template: configmap-rendered-config.yaml
+    asserts:
+      - matchRegex:
+          path: data["cache.config.php.tpl"]
+          pattern: "'memcache\\.local'\\s*=>\\s*'\\\\\\\\OC\\\\\\\\Memcache\\\\\\\\APCu'"
+      - matchRegex:
+          path: data["cache.config.php.tpl"]
+          pattern: "'memcache\\.distributed'\\s*=>\\s*'\\\\\\\\OC\\\\\\\\Memcache\\\\\\\\Redis'"
+      - matchRegex:
+          path: data["cache.config.php.tpl"]
+          pattern: "'memcache\\.locking'\\s*=>\\s*'\\\\\\\\OC\\\\\\\\Memcache\\\\\\\\Redis'"
+      - notMatchRegex:
+          path: data["cache.config.php.tpl"]
+          pattern: "ssl_context"
+  - it: Redis TLS config prefixes scheme-less hosts once and enables peer verification
+    template: configmap-rendered-config.yaml
+    set:
+      redis.tls.enabled: true
+    asserts:
+      - matchRegex:
+          path: data["cache.config.php.tpl"]
+          pattern: "\\$ncRedisHost\\s*=\\s*trim\\(file_get_contents\\('/nc-secrets/redis/host'\\)\\)"
+      - matchRegex:
+          path: data["cache.config.php.tpl"]
+          pattern: "\\$ncRedisHost\\s*=\\s*match \\(true\\) \\{"
+      - matchRegex:
+          path: data["cache.config.php.tpl"]
+          pattern: "str_starts_with\\(\\$ncRedisHost, 'redis://'\\)\\s*=>\\s*substr\\(\\$ncRedisHost, strlen\\('redis://'\\)\\)"
+      - matchRegex:
+          path: data["cache.config.php.tpl"]
+          pattern: "str_starts_with\\(\\$ncRedisHost, 'rediss://'\\)\\s*=>\\s*substr\\(\\$ncRedisHost, strlen\\('rediss://'\\)\\)"
+      - matchRegex:
+          path: data["cache.config.php.tpl"]
+          pattern: "str_starts_with\\(\\$ncRedisHost, 'tls://'\\)\\s*=>\\s*substr\\(\\$ncRedisHost, strlen\\('tls://'\\)\\)"
+      - matchRegex:
+          path: data["cache.config.php.tpl"]
+          pattern: "\\$ncRedisHost\\s*=\\s*'tls://'\\s*\\.\\s*\\$ncRedisHost;"
+      - notMatchRegex:
+          path: data["cache.config.php.tpl"]
+          pattern: "tls://tls://|tls://redis://|tls://rediss://"
+      - matchRegex:
+          path: data["cache.config.php.tpl"]
+          pattern: "'host'\\s*=>\\s*\\$ncRedisHost"
+      - matchRegex:
+          path: data["cache.config.php.tpl"]
+          pattern: "'ssl_context'\\s*=>\\s*\\["
+      - matchRegex:
+          path: data["cache.config.php.tpl"]
+          pattern: "'cafile'\\s*=>\\s*'/etc/ssl/certs/ca-certificates\\.crt'"
+      - matchRegex:
+          path: data["cache.config.php.tpl"]
+          pattern: "'verify_peer'\\s*=>\\s*true"
+      - matchRegex:
+          path: data["cache.config.php.tpl"]
+          pattern: "'verify_peer_name'\\s*=>\\s*true"
+  - it: PHP config escapes single quotes in trusted domains
+    template: configmap-rendered-config.yaml
+    set:
+      publicHost: "cloud'example.com"
+      trustedDomains:
+        - "safe'domain.example"
+      global.clusterDomain: "cluster'local"
+    asserts:
+      - matchRegex:
+          path: data["config.php.tpl"]
+          pattern: "'cloud\\\\'example\\.com',"
+      - matchRegex:
+          path: data["config.php.tpl"]
+          pattern: "'safe\\\\'domain\\.example',"
+      - matchRegex:
+          path: data["config.php.tpl"]
+          pattern: "'t-nextcloud-web\\.nc\\.svc\\.cluster\\\\'local',"
+
+  - it: Nextcloud config points at the system certificates bundle
+    template: configmap-rendered-config.yaml
+    asserts:
+      - matchRegex:
+          path: data["config.php.tpl"]
+          pattern: "'default_certificates_bundle_path'\\s*=>\\s*'/etc/ssl/certs/ca-certificates\\.crt'"

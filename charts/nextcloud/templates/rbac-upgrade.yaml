@@ -1,0 +1,90 @@
+{{- $upgradeName := printf "%s-upgrade" (include "nextcloud.fullname" .) -}}
+{{- $webName := include "nextcloud.componentName" (dict "Root" . "Component" "web") -}}
+{{- $previewName := include "nextcloud.componentName" (dict "Root" . "Component" "preview") -}}
+{{- $notifyPushName := include "nextcloud.componentName" (dict "Root" . "Component" "notify-push") -}}
+{{- $cronName := include "nextcloud.componentName" (dict "Root" . "Component" "cron") -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $upgradeName }}
+  labels:
+    {{- include "nextcloud.commonLabels" . | nindent 4 }}
+  annotations:
+    {{- if .Values.gitops.argocd.enabled }}
+    argocd.argoproj.io/sync-wave: "-20"
+    {{- else }}
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-20"
+    "helm.sh/hook-delete-policy": before-hook-creation
+    {{- end }}
+# Override the chart-wide automountServiceAccountToken=false default — the
+# lifecycle Job's installed-system upgrade path authenticates to the
+# Kubernetes API via this token to scale Deployments and suspend the cron CronJob.
+automountServiceAccountToken: true
+{{- if .Values.jobs.upgrade.rbac.create }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $upgradeName }}
+  labels:
+    {{- include "nextcloud.commonLabels" . | nindent 4 }}
+  annotations:
+    {{- if .Values.gitops.argocd.enabled }}
+    argocd.argoproj.io/sync-wave: "-20"
+    {{- else }}
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-20"
+    "helm.sh/hook-delete-policy": before-hook-creation
+    {{- end }}
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames:
+      - {{ $webName }}
+      - {{ $notifyPushName }}
+    verbs: [get, patch]
+  - apiGroups: [apps]
+    resources: [deployments/scale]
+    resourceNames:
+      - {{ $webName }}
+      - {{ $notifyPushName }}
+    verbs: [get, update, patch]
+  - apiGroups: [batch]
+    resources: [cronjobs]
+    resourceNames:
+      - {{ $cronName }}
+      {{- if include "nextcloud.previews.dedicatedCronJobEnabled" . }}
+      - {{ $previewName }}
+      {{- end }}
+    verbs: [get, patch]
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $upgradeName }}
+  labels:
+    {{- include "nextcloud.commonLabels" . | nindent 4 }}
+  annotations:
+    {{- if .Values.gitops.argocd.enabled }}
+    argocd.argoproj.io/sync-wave: "-20"
+    {{- else }}
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-20"
+    "helm.sh/hook-delete-policy": before-hook-creation
+    {{- end }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $upgradeName }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  kind: Role
+  name: {{ $upgradeName }}
+  apiGroup: rbac.authorization.k8s.io
+{{- end }}

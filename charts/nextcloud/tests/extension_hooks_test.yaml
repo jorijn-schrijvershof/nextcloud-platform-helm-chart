@@ -1,0 +1,366 @@
+suite: extension hooks — extraEnv / extraVolumes / extraInitContainers wire through every workload
+release:
+  name: testrelease
+  namespace: nextcloud
+values:
+  - ../ci/values-minimal.yaml
+tests:
+  - it: web extraEnv reaches php-fpm container
+    set:
+      web.extraEnv:
+        - name: NC_DEBUG
+          value: "true"
+    template: deployment-web.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NC_DEBUG
+            value: "true"
+
+  - it: web extraVolumes + extraVolumeMounts wire through
+    set:
+      web.extraVolumes:
+        - name: custom-ca
+          secret:
+            secretName: corp-ca
+      web.extraVolumeMounts:
+        - name: custom-ca
+          mountPath: /usr/local/share/ca-certificates/corp.crt
+          subPath: ca.crt
+          readOnly: true
+    template: deployment-web.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: custom-ca
+            secret:
+              secretName: corp-ca
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: custom-ca
+            mountPath: /usr/local/share/ca-certificates/corp.crt
+            subPath: ca.crt
+            readOnly: true
+
+  - it: cron extraInitContainers prepend to cron pod
+    set:
+      cron.extraInitContainers:
+        - name: warm-cache
+          image: alpine:3.20
+          command: ["true"]
+    template: cronjob-cron.yaml
+    asserts:
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.initContainers
+          content:
+            name: warm-cache
+            image: alpine:3.20
+            command: ["true"]
+
+  - it: preview CronJob extraInitContainers wire through
+    set:
+      previews.generator.mode: dedicatedCronJob
+      preview.extraInitContainers:
+        - name: warm-preview
+          image: alpine:3.20
+          command: ["true"]
+    template: cronjob-preview.yaml
+    asserts:
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.initContainers
+          content:
+            name: warm-preview
+            image: alpine:3.20
+            command: ["true"]
+
+  - it: notifyPush extraContainers attach as sidecar
+    set:
+      notifyPush.extraContainers:
+        - name: log-shipper
+          image: fluent/fluent-bit:3.0
+    template: deployment-notify-push.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers
+          content:
+            name: log-shipper
+            image: fluent/fluent-bit:3.0
+
+  - it: imaginary extraEnv when enabled
+    set:
+      imaginary.enabled: true
+      imaginary.extraEnv:
+        - name: VIPS_DISC_THRESHOLD
+          value: "200m"
+    template: deployment-imaginary.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: VIPS_DISC_THRESHOLD
+            value: "200m"
+
+  - it: clamav extraEnv reaches clamd container
+    set:
+      clamav.enabled: true
+      clamav.extraEnv:
+        - name: CLAMD_DEBUG
+          value: "true"
+    template: deployment-clamav.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CLAMD_DEBUG
+            value: "true"
+
+  - it: clamav extraVolumes + extraVolumeMounts wire through
+    set:
+      clamav.enabled: true
+      clamav.extraVolumes:
+        - name: custom-sigs
+          configMap:
+            name: my-sigs
+      clamav.extraVolumeMounts:
+        - name: custom-sigs
+          mountPath: /var/lib/clamav/custom
+          readOnly: true
+    template: deployment-clamav.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: custom-sigs
+            configMap:
+              name: my-sigs
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: custom-sigs
+            mountPath: /var/lib/clamav/custom
+            readOnly: true
+
+  - it: metrics extraEnv reaches exporter container
+    set:
+      metrics.enabled: true
+      # per-value shape: {secretName, key}
+      serverinfo.tokenSecret.secretName: nc-serverinfo
+      serverinfo.tokenSecret.key: token
+      metrics.extraEnv:
+        - name: NEXTCLOUD_TIMEOUT
+          value: "10s"
+    template: deployment-metrics.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NEXTCLOUD_TIMEOUT
+            value: "10s"
+
+  - it: metrics extraContainers attach as sidecar
+    set:
+      metrics.enabled: true
+      serverinfo.tokenSecret.secretName: nc-serverinfo
+      serverinfo.tokenSecret.key: token
+      metrics.extraContainers:
+        - name: log-shipper
+          image: fluent/fluent-bit:3.0
+    template: deployment-metrics.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers
+          content:
+            name: log-shipper
+            image: fluent/fluent-bit:3.0
+
+  - it: metrics extraInitContainers wire through
+    set:
+      metrics.enabled: true
+      serverinfo.tokenSecret.secretName: nc-serverinfo
+      serverinfo.tokenSecret.key: token
+      metrics.extraInitContainers:
+        - name: init-check
+          image: alpine:3.20
+          command: ["true"]
+    template: deployment-metrics.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.initContainers
+          content:
+            name: init-check
+            image: alpine:3.20
+            command: ["true"]
+
+  - it: lifecycle Job extension hooks wire through
+    set:
+      jobs.lifecycle.podLabels:
+        ops.example.com/job: lifecycle
+      jobs.lifecycle.podAnnotations:
+        ops.example.com/logs: "true"
+      jobs.lifecycle.extraEnv:
+        - name: LIFECYCLE_DEBUG
+          value: "true"
+      jobs.lifecycle.extraVolumes:
+        - name: lifecycle-extra
+          emptyDir: {}
+      jobs.lifecycle.extraVolumeMounts:
+        - name: lifecycle-extra
+          mountPath: /extras/lifecycle
+      jobs.lifecycle.extraInitContainers:
+        - name: lifecycle-init
+          image: alpine:3.20
+          command: ["true"]
+      jobs.lifecycle.extraContainers:
+        - name: lifecycle-sidecar
+          image: fluent/fluent-bit:3.0
+    template: job-lifecycle.yaml
+    asserts:
+      - equal:
+          path: spec.template.metadata.labels["ops.example.com/job"]
+          value: lifecycle
+      - equal:
+          path: spec.template.metadata.annotations["ops.example.com/logs"]
+          value: "true"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LIFECYCLE_DEBUG
+            value: "true"
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: lifecycle-extra
+            emptyDir: {}
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: lifecycle-extra
+            mountPath: /extras/lifecycle
+      - contains:
+          path: spec.template.spec.initContainers
+          content:
+            name: lifecycle-init
+            image: alpine:3.20
+            command: ["true"]
+      - contains:
+          path: spec.template.spec.containers
+          content:
+            name: lifecycle-sidecar
+            image: fluent/fluent-bit:3.0
+
+  - it: apps Job extension hooks wire through
+    set:
+      jobs.apps.podLabels:
+        ops.example.com/job: apps
+      jobs.apps.podAnnotations:
+        ops.example.com/logs: "true"
+      jobs.apps.extraEnv:
+        - name: APPS_DEBUG
+          value: "true"
+      jobs.apps.extraVolumes:
+        - name: apps-extra
+          emptyDir: {}
+      jobs.apps.extraVolumeMounts:
+        - name: apps-extra
+          mountPath: /extras/apps
+      jobs.apps.extraInitContainers:
+        - name: apps-init
+          image: alpine:3.20
+          command: ["true"]
+      jobs.apps.extraContainers:
+        - name: apps-sidecar
+          image: fluent/fluent-bit:3.0
+    template: job-apps.yaml
+    asserts:
+      - equal:
+          path: spec.template.metadata.labels["ops.example.com/job"]
+          value: apps
+      - equal:
+          path: spec.template.metadata.annotations["ops.example.com/logs"]
+          value: "true"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: APPS_DEBUG
+            value: "true"
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: apps-extra
+            emptyDir: {}
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: apps-extra
+            mountPath: /extras/apps
+      - contains:
+          path: spec.template.spec.initContainers
+          content:
+            name: apps-init
+            image: alpine:3.20
+            command: ["true"]
+      - contains:
+          path: spec.template.spec.containers
+          content:
+            name: apps-sidecar
+            image: fluent/fluent-bit:3.0
+
+  - it: post-upgrade Job extension hooks wire through
+    set:
+      jobs.postUpgrade.podLabels:
+        ops.example.com/job: post-upgrade
+      jobs.postUpgrade.podAnnotations:
+        ops.example.com/logs: "true"
+      jobs.postUpgrade.extraEnv:
+        - name: POST_UPGRADE_DEBUG
+          value: "true"
+      jobs.postUpgrade.extraVolumes:
+        - name: post-upgrade-extra
+          emptyDir: {}
+      jobs.postUpgrade.extraVolumeMounts:
+        - name: post-upgrade-extra
+          mountPath: /extras/post-upgrade
+      jobs.postUpgrade.extraInitContainers:
+        - name: post-upgrade-init
+          image: alpine:3.20
+          command: ["true"]
+      jobs.postUpgrade.extraContainers:
+        - name: post-upgrade-sidecar
+          image: fluent/fluent-bit:3.0
+    template: job-post-upgrade.yaml
+    asserts:
+      - equal:
+          path: spec.template.metadata.labels["ops.example.com/job"]
+          value: post-upgrade
+      - equal:
+          path: spec.template.metadata.annotations["ops.example.com/logs"]
+          value: "true"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: POST_UPGRADE_DEBUG
+            value: "true"
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: post-upgrade-extra
+            emptyDir: {}
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: post-upgrade-extra
+            mountPath: /extras/post-upgrade
+      - contains:
+          path: spec.template.spec.initContainers
+          content:
+            name: post-upgrade-init
+            image: alpine:3.20
+            command: ["true"]
+      - contains:
+          path: spec.template.spec.containers
+          content:
+            name: post-upgrade-sidecar
+            image: fluent/fluent-bit:3.0

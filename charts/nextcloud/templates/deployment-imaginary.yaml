@@ -1,0 +1,85 @@
+{{- if .Values.imaginary.enabled -}}
+{{- $component := "imaginary" -}}
+{{- $w := include "nextcloud.mergeWorkload" (dict "Root" . "Component" $component) | fromYaml -}}
+{{- $securityContext := deepCopy ($w.containerSecurityContext | default dict) -}}
+{{- $_ := set $securityContext "runAsUser" $w.runAsUser -}}
+{{- $_ := set $securityContext "runAsGroup" $w.runAsUser -}}
+{{- if not (hasKey $securityContext "seccompProfile") -}}
+{{- $_ := set $securityContext "seccompProfile" (dict "type" "RuntimeDefault") -}}
+{{- end -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "nextcloud.componentName" (dict "Root" . "Component" $component) }}
+  labels:
+    {{- include "nextcloud.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/component: {{ $component }}
+spec:
+  replicas: {{ $w.replicas }}
+  {{- with $w.strategy }}
+  strategy:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "nextcloud.selectorLabels" (dict "Root" . "Component" $component) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "nextcloud.selectorLabels" (dict "Root" . "Component" $component) | nindent 8 }}
+        {{- with $w.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with $w.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      {{- include "nextcloud.podSpec" (dict "Root" . "Component" $component) | nindent 6 }}
+      {{- with include "nextcloud.extraInitContainers" (dict "Root" . "Component" $component) }}
+      initContainers:
+        {{- . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: imaginary
+          image: {{ include "nextcloud.imaginaryImage" . }}
+          imagePullPolicy: {{ $w.image.pullPolicy }}
+          # The AIO image declares USER 65534; enforce the same UID/GID after
+          # merging the workload security context so operators can still add
+          # SYS_NICE for HEIC previews.
+          securityContext:
+            {{- toYaml $securityContext | nindent 12 }}
+          {{- with $w.args }}
+          args:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          ports:
+            - { name: http, containerPort: 9000, protocol: TCP }
+          {{- include "nextcloud.probes" (dict "Root" . "Component" $component "Defaults" (dict
+                "startup"   (dict "httpGet" (dict "path" "/" "port" "http") "failureThreshold" 30 "periodSeconds" 5)
+                "liveness"  (dict "httpGet" (dict "path" "/" "port" "http") "initialDelaySeconds" 30 "periodSeconds" 30)
+                "readiness" (dict "httpGet" (dict "path" "/" "port" "http") "initialDelaySeconds" 5  "periodSeconds" 5))) | nindent 10 }}
+          resources:
+            {{- toYaml $w.resources | nindent 12 }}
+          {{- with include "nextcloud.extraEnv" (dict "Root" . "Component" $component) }}
+          env:
+            {{- . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+            {{- with include "nextcloud.extraVolumeMounts" (dict "Root" . "Component" $component) }}
+            {{- . | nindent 12 }}
+            {{- end }}
+        {{- with include "nextcloud.extraContainers" (dict "Root" . "Component" $component) }}
+        {{- . | nindent 8 }}
+        {{- end }}
+      volumes:
+        # libvips disc threshold spill — 2Gi is the chart's default; bump via
+        # imaginary.extraVolumes if you anticipate larger source images
+        # (multi-page PDFs, very high-megapixel originals).
+        - name: tmp
+          emptyDir: { sizeLimit: 2Gi }
+        {{- with include "nextcloud.extraVolumes" (dict "Root" . "Component" $component) }}
+        {{- . | nindent 8 }}
+        {{- end }}
+{{- end -}}

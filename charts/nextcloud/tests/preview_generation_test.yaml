@@ -1,0 +1,361 @@
+suite: preview-generation
+release:
+  name: testrelease
+  namespace: nextcloud
+  revision: 2
+values:
+  - ../ci/values-minimal.yaml
+templates:
+  - configmap-config.yaml
+  - configmap-rendered-config.yaml
+  - job-apps.yaml
+  - cronjob-preview.yaml
+  - deployment-imaginary.yaml
+tests:
+  - it: default backgroundJob mode renders no dedicated preview CronJob
+    template: cronjob-preview.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: default provider mode keeps Nextcloud built-in providers
+    template: configmap-config.yaml
+    set:
+      imaginary.enabled: true
+      previews.providers.mode: nextcloudDefault
+    asserts:
+      - matchRegex:
+          path: data["apps.config.php"]
+          pattern: "'enable_previews' => true,"
+      - notMatchRegex:
+          path: data["apps.config.php"]
+          pattern: "enabledPreviewProviders"
+      - notMatchRegex:
+          path: data["apps.config.php"]
+          pattern: "preview_imaginary_url"
+
+  - it: imaginaryOnly provider mode renders Imaginary providers and internal URL
+    template: configmap-config.yaml
+    set:
+      imaginary.enabled: true
+      previews.providers.mode: imaginaryOnly
+    asserts:
+      - matchRegex:
+          path: data["apps.config.php"]
+          pattern: "'enabledPreviewProviders' => \\["
+      - matchRegex:
+          path: data["apps.config.php"]
+          pattern: "'OC\\\\Preview\\\\Imaginary'"
+      - matchRegex:
+          path: data["apps.config.php"]
+          pattern: "'OC\\\\Preview\\\\ImaginaryPDF'"
+      - matchRegex:
+          path: data["apps.config.php"]
+          pattern: "'preview_imaginary_url' => 'http://testrelease-nextcloud-imaginary:9000',"
+
+  - it: custom provider mode renders only the configured provider list
+    template: configmap-config.yaml
+    set:
+      previews.providers.mode: custom
+      previews.providers.custom:
+        - OC\Preview\PNG
+        - OC\Preview\JPEG
+    asserts:
+      - matchRegex:
+          path: data["apps.config.php"]
+          pattern: "'enabledPreviewProviders' => \\[\\s*'OC\\\\\\\\Preview\\\\\\\\PNG',\\s*'OC\\\\\\\\Preview\\\\\\\\JPEG',\\s*\\],"
+      - notMatchRegex:
+          path: data["apps.config.php"]
+          pattern: "preview_imaginary_url"
+
+  - it: disabling previews renders enable_previews false
+    template: configmap-config.yaml
+    set:
+      previews.enabled: false
+      previews.generator.mode: disabled
+    asserts:
+      - matchRegex:
+          path: data["apps.config.php"]
+          pattern: "'enable_previews' => false,"
+
+  - it: backgroundJob mode enables previewgenerator and keeps app background job active
+    template: job-apps.yaml
+    set:
+      apps.enable: []
+      previews.generator.mode: backgroundJob
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'app:enable --no-interaction "previewgenerator"'
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'config:app:set --no-interaction previewgenerator job_disabled --value="false" --type=boolean'
+
+  - it: dedicatedCronJob mode enables previewgenerator and disables app background job
+    template: job-apps.yaml
+    set:
+      apps.enable: []
+      previews.generator.mode: dedicatedCronJob
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'app:enable --no-interaction "previewgenerator"'
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'config:app:set --no-interaction previewgenerator job_disabled --value="true" --type=boolean'
+
+  - it: disabled generator mode does not configure previewgenerator
+    template: job-apps.yaml
+    set:
+      apps.enable: []
+      notifyPush.replicas: 0
+      previews.generator.mode: disabled
+      customCommands.commands:
+        - php /var/www/html/occ config:system:set task1-disabled-mode --value=true
+    asserts:
+      - hasDocuments:
+          count: 1
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: "previewgenerator"
+
+  - it: previewgenerator size config is rendered when set
+    template: job-apps.yaml
+    set:
+      previews.generator.mode: backgroundJob
+      previews.generator.sizes.square: [64, 256]
+      previews.generator.sizes.fillWidthHeight: [256, 4096]
+      previews.generator.sizes.width: []
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'config:app:set --no-interaction previewgenerator squareSizes --value="64 256"'
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'config:app:set --no-interaction previewgenerator fillWidthHeightSizes --value="256 4096"'
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'config:app:set --no-interaction previewgenerator widthSizes --value=""'
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: "coverWidthHeightSizes"
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: "heightSizes"
+
+  - it: does not duplicate previewgenerator app enable when already configured
+    template: job-apps.yaml
+    set:
+      apps.enable: [previewgenerator]
+      previews.generator.mode: backgroundJob
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'app:enable --no-interaction "previewgenerator"'
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'app:enable --no-interaction "previewgenerator"[\s\S]*app:enable --no-interaction "previewgenerator"'
+
+  - it: dedicatedCronJob mode renders preview CronJob with suspend false and Forbid concurrency
+    template: cronjob-preview.yaml
+    set:
+      previews.generator.mode: dedicatedCronJob
+      preview.schedule: "*/15 * * * *"
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: kind
+          value: CronJob
+      - equal:
+          path: metadata.name
+          value: testrelease-nextcloud-preview
+      - equal:
+          path: spec.schedule
+          value: "*/15 * * * *"
+      - equal:
+          path: spec.suspend
+          value: false
+      - equal:
+          path: spec.concurrencyPolicy
+          value: Forbid
+      - equal:
+          path: spec.jobTemplate.spec.backoffLimit
+          value: 0
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].command
+          value:
+            - php
+            - /var/www/html/occ
+            - preview:pre-generate
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].resources.requests.memory
+          value: 512Mi
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].resources.limits.memory
+          value: 2Gi
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].resources.requests["ephemeral-storage"]
+          value: 2Gi
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].resources.limits["ephemeral-storage"]
+          value: 20Gi
+
+  - it: dedicated preview CronJob wires extension hooks and config mounts
+    template: cronjob-preview.yaml
+    set:
+      previews.generator.mode: dedicatedCronJob
+      preview.extraEnv:
+        - name: MAGICK_AREA_LIMIT
+          value: "256MiB"
+      preview.extraVolumes:
+        - name: corp-ca
+          configMap:
+            name: corp-ca
+      preview.extraVolumeMounts:
+        - name: corp-ca
+          mountPath: /usr/local/share/ca-certificates/corp.crt
+          subPath: ca.crt
+          readOnly: true
+    asserts:
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          content:
+            name: MAGICK_AREA_LIMIT
+            value: "256MiB"
+      - exists:
+          path: spec.jobTemplate.spec.template.metadata.annotations["checksum/config"]
+      - exists:
+          path: spec.jobTemplate.spec.template.metadata.annotations["checksum/rendered"]
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.initContainers[0].name
+          value: render-config
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.volumes
+          content:
+            name: corp-ca
+            configMap:
+              name: corp-ca
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].volumeMounts
+          content:
+            name: config-static
+            mountPath: /var/www/html/config/apps.config.php
+            subPath: apps.config.php
+            readOnly: true
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].volumeMounts
+          content:
+            name: corp-ca
+            mountPath: /usr/local/share/ca-certificates/corp.crt
+            subPath: ca.crt
+            readOnly: true
+
+  - it: imaginary has startup liveness and readiness probes
+    template: deployment-imaginary.yaml
+    set:
+      imaginary.enabled: true
+    asserts:
+      - exists:
+          path: spec.template.spec.containers[0].startupProbe
+      - exists:
+          path: spec.template.spec.containers[0].livenessProbe
+      - exists:
+          path: spec.template.spec.containers[0].readinessProbe
+
+  - it: imaginary defaults to the AIO image and its entrypoint args
+    template: deployment-imaginary.yaml
+    set:
+      imaginary.enabled: true
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: ghcr.io/nextcloud-releases/aio-imaginary:20260527_140826
+      - notExists:
+          path: spec.template.spec.containers[0].args
+
+  - it: imaginary renders explicit args for custom images
+    template: deployment-imaginary.yaml
+    set:
+      imaginary.enabled: true
+      imaginary.args:
+        - -p=9000
+        - -enable-url-source=true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: -p=9000
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: -enable-url-source=true
+
+  - it: imaginary allows SYS_NICE to be added for HEIC previews
+    template: deployment-imaginary.yaml
+    set:
+      imaginary.enabled: true
+      imaginary.containerSecurityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: [ALL]
+          add: [SYS_NICE]
+        readOnlyRootFilesystem: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].securityContext.capabilities.add
+          content: SYS_NICE
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.runAsUser
+          value: 65534
+
+  - it: fails when imaginaryOnly mode has no managed Imaginary service
+    template: configmap-config.yaml
+    set:
+      imaginary.enabled: false
+      previews.providers.mode: imaginaryOnly
+    asserts:
+      - failedTemplate:
+          errorMessage: "nextcloud: previews.providers.mode=imaginaryOnly requires imaginary.enabled=true"
+
+  - it: fails when custom provider mode has an empty provider list
+    template: configmap-config.yaml
+    set:
+      previews.providers.mode: custom
+      previews.providers.custom: []
+    asserts:
+      - failedTemplate:
+          errorMessage: "nextcloud: previews.providers.mode=custom requires at least one previews.providers.custom entry"
+
+  - it: fails when previews are disabled but generator mode is active
+    template: configmap-config.yaml
+    set:
+      previews.enabled: false
+      previews.generator.mode: backgroundJob
+    asserts:
+      - failedTemplate:
+          errorMessage: "nextcloud: previews.enabled=false requires previews.generator.mode=disabled"
+
+  - it: fails when previewgenerator is disabled while generator mode is active
+    template: cronjob-preview.yaml
+    set:
+      previews.generator.mode: dedicatedCronJob
+      apps.disable[0]: previewgenerator
+    asserts:
+      - failedTemplate:
+          errorMessage: "nextcloud: previews.generator.mode requires previewgenerator, but previewgenerator is listed in apps.disable"
+
+  - it: fails when a previewgenerator size is not a power of 4
+    template: configmap-config.yaml
+    set:
+      previews.generator.sizes.fillWidthHeight: [128]
+    asserts:
+      - failedTemplate:
+          errorMessage: "nextcloud: previews.generator.sizes.fillWidthHeight contains 128; sizes must be powers of 4 and at least 64"
+
+  - it: accepts previewgenerator sizes above the old finite whitelist when power of 4
+    template: configmap-config.yaml
+    set:
+      previews.generator.sizes.fillWidthHeight: [262144]
+    asserts:
+      - matchRegex:
+          path: data["apps.config.php"]
+          pattern: "'enable_previews' => true,"

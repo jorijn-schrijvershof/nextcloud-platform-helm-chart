@@ -1,0 +1,174 @@
+suite: ingressroute
+release:
+  name: testrelease
+  namespace: nextcloud
+values:
+  - ../ci/values-minimal.yaml
+tests:
+  - it: IngressRoute is not rendered when routing.ingressRoute.enabled is false
+    template: ingressroute.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: Middleware is not rendered when routing.ingressRoute.enabled is false
+    template: middleware-notify-push.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: IngressRoute serves web and notify-push from one resource in hostname mode
+    template: ingressroute.yaml
+    set:
+      routing.ingressRoute.enabled: true
+      notifyPush.routing.mode: hostname
+      notifyPush.routing.host: push.example.com
+    asserts:
+      - isKind:
+          of: IngressRoute
+      - equal:
+          path: apiVersion
+          value: traefik.io/v1alpha1
+      - equal:
+          path: spec.entryPoints[0]
+          value: websecure
+      - equal:
+          path: spec.routes[0].match
+          value: Host(`cloud.example.com`)
+      - equal:
+          path: spec.routes[0].services[0].name
+          value: testrelease-nextcloud-web
+      - equal:
+          path: spec.routes[0].services[0].port
+          value: 80
+      - notExists:
+          path: spec.routes[0].middlewares
+      - equal:
+          path: spec.routes[1].match
+          value: Host(`push.example.com`)
+      - equal:
+          path: spec.routes[1].services[0].name
+          value: testrelease-nextcloud-notify-push
+      - equal:
+          path: spec.routes[1].services[0].port
+          value: 7867
+      # No prefix to strip in hostname mode → no middleware on the push route.
+      - notExists:
+          path: spec.routes[1].middlewares
+
+  - it: IngressRoute attaches existing middleware references to the web route
+    template: ingressroute.yaml
+    set:
+      routing.ingressRoute.enabled: true
+      routing.ingressRoute.middlewares:
+        - name: nextcloud-headers
+        - name: shared-rate-limit
+          namespace: traefik-system
+      notifyPush.routing.mode: hostname
+      notifyPush.routing.host: push.example.com
+    asserts:
+      - equal:
+          path: spec.routes[0].middlewares[0].name
+          value: nextcloud-headers
+      - notExists:
+          path: spec.routes[0].middlewares[0].namespace
+      - equal:
+          path: spec.routes[0].middlewares[1].name
+          value: shared-rate-limit
+      - equal:
+          path: spec.routes[0].middlewares[1].namespace
+          value: traefik-system
+      - notExists:
+          path: spec.routes[1].middlewares
+
+  - it: custom web middleware stays separate from the notify-push StripPrefix middleware
+    template: ingressroute.yaml
+    set:
+      routing.ingressRoute.enabled: true
+      routing.ingressRoute.middlewares:
+        - name: nextcloud-headers
+      notifyPush.routing.mode: subpath
+    asserts:
+      - equal:
+          path: spec.routes[0].middlewares[0].name
+          value: nextcloud-headers
+      - equal:
+          path: spec.routes[1].middlewares[0].name
+          value: testrelease-nextcloud-notify-push
+      - notExists:
+          path: spec.routes[1].middlewares[1]
+
+  - it: IngressRoute attaches the StripPrefix middleware to the push route in subpath mode
+    template: ingressroute.yaml
+    set:
+      routing.ingressRoute.enabled: true
+      notifyPush.routing.mode: subpath
+    asserts:
+      - equal:
+          path: spec.routes[1].match
+          value: Host(`cloud.example.com`) && PathPrefix(`/push`)
+      - equal:
+          path: spec.routes[1].middlewares[0].name
+          value: testrelease-nextcloud-notify-push
+
+  - it: IngressRoute emits tls with the configured secret
+    template: ingressroute.yaml
+    set:
+      routing.ingressRoute.enabled: true
+      notifyPush.routing.mode: subpath
+      routing.ingressRoute.tls.enabled: true
+      routing.ingressRoute.tls.secretName: nc-tls
+    asserts:
+      - equal:
+          path: spec.tls.secretName
+          value: nc-tls
+
+  - it: IngressRoute uses the configured apiVersion override
+    template: ingressroute.yaml
+    set:
+      routing.ingressRoute.enabled: true
+      notifyPush.routing.mode: subpath
+      routing.ingressRoute.apiVersion: traefik.containo.us/v1alpha1
+    asserts:
+      - equal:
+          path: apiVersion
+          value: traefik.containo.us/v1alpha1
+
+  - it: Middleware strips /push and tracks the apiVersion override in subpath mode
+    template: middleware-notify-push.yaml
+    set:
+      routing.ingressRoute.enabled: true
+      notifyPush.routing.mode: subpath
+      routing.ingressRoute.apiVersion: traefik.containo.us/v1alpha1
+    asserts:
+      - isKind:
+          of: Middleware
+      - equal:
+          path: apiVersion
+          value: traefik.containo.us/v1alpha1
+      - equal:
+          path: metadata.name
+          value: testrelease-nextcloud-notify-push
+      - equal:
+          path: spec.stripPrefix.prefixes[0]
+          value: /push
+
+  - it: Middleware is not rendered in hostname mode (nothing to strip)
+    template: middleware-notify-push.yaml
+    set:
+      routing.ingressRoute.enabled: true
+      notifyPush.routing.mode: hostname
+      notifyPush.routing.host: push.example.com
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: IngressRoute omits tls when tls is disabled
+    template: ingressroute.yaml
+    set:
+      routing.ingressRoute.enabled: true
+      notifyPush.routing.mode: subpath
+      routing.ingressRoute.tls.enabled: false
+    asserts:
+      - notExists:
+          path: spec.tls

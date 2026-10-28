@@ -1,0 +1,59 @@
+# Helm test Pod for the upgrade gate. Run via `helm test <release> -n
+# <namespace>` after install or upgrade. Confirms the gate's "no work
+# pending" signal (rc=0) when the cluster is in a known-good state.
+#
+# Catches regressions where the gate falsely reports pending work
+# (would force unnecessary orchestration on every subsequent upgrade)
+# or fails to bootstrap (NC API drift, broken config render).
+#
+# Does NOT exercise the full orchestration body — that requires a real
+# version-changing helm upgrade and is out of scope for a chart self-test.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ include "nextcloud.fullname" . }}-test-upgrade-gate
+  labels:
+    {{- include "nextcloud.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/component: test
+  annotations:
+    "helm.sh/hook": test
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  restartPolicy: Never
+  serviceAccountName: {{ include "nextcloud.serviceAccountName" . }}
+  automountServiceAccountToken: false
+  {{- with .Values.global.imagePullSecrets }}
+  imagePullSecrets: {{- toYaml . | nindent 4 }}
+  {{- end }}
+  securityContext:
+    {{- toYaml .Values.global.podSecurityContext | nindent 4 }}
+  initContainers:
+    {{- include "nextcloud.renderConfigInitContainer" . | nindent 4 }}
+  containers:
+    - name: gate
+      image: {{ include "nextcloud.image" . }}
+      imagePullPolicy: {{ .Values.image.pullPolicy }}
+      securityContext:
+        {{- toYaml .Values.global.containerSecurityContext | nindent 8 }}
+      command: ["sh","-c"]
+      args:
+        - |
+          set -eu
+          # After a clean install or successful upgrade, the gate MUST
+          # report rc=0. Any other exit code indicates either:
+          #   - the gate itself regressed (rc=11 = MigrationService API drift,
+          #     rc=12 = DB auth failure), or
+          #   - the cluster is mid-upgrade or has pending work (rc=1 or 2),
+          #     which should not be true at `helm test` time.
+          php /usr/local/lib/nc-upgrade-gate.php
+          rc=$?
+          if [ "$rc" -ne 0 ]; then
+            echo "FAIL: gate returned rc=$rc, expected 0." >&2
+            exit 1
+          fi
+          echo "PASS: gate reports nothing pending."
+      volumeMounts:
+        {{- include "nextcloud.configVolumeMounts" . | nindent 8 }}
+        {{- include "nextcloud.scratchVolumeMounts" . | nindent 8 }}
+  volumes:
+    {{- include "nextcloud.configVolumes" . | nindent 4 }}

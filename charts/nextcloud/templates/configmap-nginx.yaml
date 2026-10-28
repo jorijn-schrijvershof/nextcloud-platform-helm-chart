@@ -1,0 +1,154 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "nextcloud.fullname" . }}-nginx
+  labels:
+    {{- include "nextcloud.commonLabels" . | nindent 4 }}
+data:
+  nginx.conf: |
+    worker_processes auto;
+    error_log /dev/stderr warn;
+    pid /tmp/nginx.pid;
+    events { worker_connections 1024; }
+    http {
+      access_log /dev/stdout;
+      include /etc/nginx/mime.types;
+      default_type application/octet-stream;
+      sendfile on;
+      keepalive_timeout 65;
+      types_hash_max_size 2048;
+      client_max_body_size 0;
+      client_body_buffer_size 512k;
+      proxy_request_buffering off;
+      fastcgi_buffers 64 4K;
+      gzip on;
+      gzip_vary on;
+      gzip_types text/plain text/css application/json application/javascript text/xml application/xml application/xml+rss text/javascript image/svg+xml;
+
+      # readOnlyRootFilesystem requires the image's compiled-default temp
+      # paths (/var/cache/nginx/*_temp) be redirected to a writable mount.
+      # The nginxinc/nginx-unprivileged image injects these via sed into the
+      # default nginx.conf, but our ConfigMap-mounted config replaces the
+      # file entirely so we declare them here.
+      client_body_temp_path /tmp/nginx-client-body;
+      proxy_temp_path        /tmp/nginx-proxy;
+      fastcgi_temp_path      /tmp/nginx-fastcgi;
+      uwsgi_temp_path        /tmp/nginx-uwsgi;
+      scgi_temp_path         /tmp/nginx-scgi;
+      # fastcgi_buffering is `on` by default; with our 256KB in-memory buffer
+      # (fastcgi_buffers 64 4K) every NC file download above that threshold
+      # would spill to fastcgi_temp on disk. Force in-memory only.
+      fastcgi_max_temp_file_size 0;
+
+      # Derive HTTPS fastcgi param from the upstream proxy's
+      # X-Forwarded-Proto header instead of hard-coding it. In-cluster
+      # callers (Collabora, notify_push) connect over plain HTTP without
+      # this header, so PHP must see the real protocol to construct URLs
+      # that match what the caller signed (WOPI proof keys).
+      map $http_x_forwarded_proto $fastcgi_https {
+        default "";
+        https   "on";
+      }
+
+      upstream php-handler { server 127.0.0.1:9000; }
+
+      server {
+        listen 8080;
+        server_name _;
+        root /var/www/html;
+        # The third value is the front-controller fallback for directory
+        # requests. `location /` uses `try_files $uri $uri/ ...`, so a request
+        # for a real app directory with no index file (e.g. /apps/dashboard/,
+        # /apps/files/) matches `$uri/` and is handed to the index module
+        # BEFORE the try_files /index.php fallback is reached. Without an
+        # /index.php$request_uri entry here the index module finds nothing,
+        # autoindex is off, and nginx returns 403 ("directory index forbidden")
+        # instead of routing to Nextcloud. Matches the upstream nginx config.
+        index index.php index.html /index.php$request_uri;
+
+        client_max_body_size 0;
+        fastcgi_read_timeout 3600;
+
+        {{- with .Values.web.nginx.headers }}
+        {{- if .enabled }}
+        # Security headers, emitted in fixed order for ConfigMap-checksum
+        # stability (range over a map reorders when keys change). `always` so
+        # they apply to non-2xx responses too — the NC SetupCheck inspects a
+        # self-request and expects them there. HSTS is intentionally omitted:
+        # TLS terminates at the edge proxy, and this server also answers plain
+        # HTTP in-cluster, so HSTS belongs on the edge, not here.
+        {{- range $h := tuple
+              (dict "name" "X-Content-Type-Options"           "val" .xContentTypeOptions)
+              (dict "name" "X-Robots-Tag"                      "val" .xRobotsTag)
+              (dict "name" "X-Frame-Options"                   "val" .xFrameOptions)
+              (dict "name" "X-Permitted-Cross-Domain-Policies" "val" .xPermittedCrossDomainPolicies)
+              (dict "name" "Referrer-Policy"                   "val" .referrerPolicy) }}
+        {{- if $h.val }}
+        add_header {{ $h.name }} {{ $h.val | quote }} always;
+        {{- end }}
+        {{- end }}
+        {{- end }}
+        {{- end }}
+
+        # Lightweight liveness/readiness endpoint. Returns 200 as soon as nginx
+        # is up; deliberately does NOT call into php-fpm, so it succeeds even
+        # before the post-install Job has finished installing Nextcloud.
+        # /status.php is fine for external monitoring of "is the app actually
+        # functional" but breaks the install bootstrap loop.
+        location = /healthz { access_log off; return 200 "ok\n"; }
+
+        # WebDAV redirects
+        location = /.well-known/carddav  { return 301 /remote.php/dav; }
+        location = /.well-known/caldav   { return 301 /remote.php/dav; }
+        location = /.well-known/webfinger { return 301 /index.php$uri; }
+        location = /.well-known/nodeinfo  { return 301 /index.php$uri; }
+
+        # Static + PHP. try_files (not `rewrite ^ /index.php`) so the original
+        # request URI is carried into PATH_INFO via /index.php$request_uri.
+        # The bare rewrite drops the path, so front-controller routes that are
+        # served by PATH_INFO (e.g. /ocs-provider/) reach index.php with no
+        # path and the admin overview reports "not properly set up to resolve
+        # /ocs-provider/". Matches the shipped upstream nginx config.
+        location / { try_files $uri $uri/ /index.php$request_uri; }
+        location ~ ^/(?:build|tests|config|lib|3rdparty|templates|data)(?:$|/) { return 404; }
+        location ~ ^/(?:\.|autotest|occ|issue|indie|db_|console) { return 404; }
+
+        location ~ \.php(?:$|/) {
+          # Legacy rewrite: send everything except the listed front-controller
+          # entrypoints through index.php while preserving $request_uri. Keeps
+          # oc[ms]-provider and ocs/v[12] directly reachable so they route on
+          # PATH_INFO. Mirrors the upstream .htaccess/nginx rules.
+          rewrite ^/(?!index|remote|public|cron|core\/ajax\/update|status|ocs\/v[12]|updater\/.+|oc[ms]-provider\/.+|.+\/richdocumentscode(_arm64)?\/proxy) /index.php$request_uri;
+          fastcgi_split_path_info ^(.+?\.php)(/.*)$;
+          set $path_info $fastcgi_path_info;
+          try_files $fastcgi_script_name =404;
+          include fastcgi_params;
+          fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+          fastcgi_param PATH_INFO $path_info;
+          fastcgi_param HTTPS $fastcgi_https if_not_empty;
+          fastcgi_param modHeadersAvailable true;
+          fastcgi_param front_controller_active true;
+          fastcgi_pass php-handler;
+          fastcgi_intercept_errors on;
+          fastcgi_request_buffering off;
+        }
+
+        # ES modules: nginx's stock mime.types has no entry for .mjs, so it
+        # falls back to application/octet-stream and browsers refuse to load
+        # them as modules ("Strict MIME type checking"). Force text/javascript
+        # here. Without this every Viewer/Text/etc. module fails to load and
+        # the file-click dispatch chain breaks → all files download.
+        location ~ \.mjs$ {
+          default_type text/javascript;
+          try_files $uri /index.php$request_uri;
+          expires 6M;
+          access_log off;
+        }
+
+        location ~ \.(?:css|js|svg|gif|png|jpg|jpeg|ico|webp|wasm|map|ogg|flac|woff|woff2|webm)$ {
+          try_files $uri /index.php$request_uri;
+          expires 6M;
+          access_log off;
+        }
+      }
+    }

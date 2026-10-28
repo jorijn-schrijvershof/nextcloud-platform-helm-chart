@@ -1,0 +1,18 @@
+# Classic Ingress overlay. The TLS Secret must already exist.
+
+publicHost: cloud.example.test
+trustedProxies:
+  - 10.42.0.15/32
+
+routing:
+  ingress:
+    enabled: true
+    className: nginx
+    tls:
+      enabled: true
+      secretName: cloud-example-tls
+
+notifyPush:
+  routing:
+    mode: hostname
+    host: push.cloud.example.test

@@ -1,0 +1,113 @@
+{{- $component := "notify-push" -}}
+{{- $w := include "nextcloud.mergeWorkload" (dict "Root" . "Component" $component) | fromYaml -}}
+{{- $extraVolumes := include "nextcloud.extraVolumes" (dict "Root" . "Component" $component) -}}
+{{- $extraVolumeMounts := include "nextcloud.extraVolumeMounts" (dict "Root" . "Component" $component) -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "nextcloud.componentName" (dict "Root" . "Component" $component) }}
+  labels:
+    {{- include "nextcloud.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/component: {{ $component }}
+  {{- with include "nextcloud.commonAnnotations" . }}
+  annotations:
+    {{- . | nindent 4 }}
+  {{- end }}
+spec:
+  replicas: {{ $w.replicas }}
+  {{- with $w.strategy }}
+  strategy:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "nextcloud.selectorLabels" (dict "Root" . "Component" $component) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "nextcloud.selectorLabels" (dict "Root" . "Component" $component) | nindent 8 }}
+        {{- with $w.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      # Intentional: no checksum/* annotations. notify_push reads zero
+      # ConfigMap data — decoupling its rollout from chart-config edits keeps
+      # in-flight WebSocket connections warm across unrelated upgrades.
+      {{- with $w.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      {{- include "nextcloud.podSpec" (dict "Root" . "Component" $component) | nindent 6 }}
+      # Intentional: no initContainers. notify_push's Rust config parser cannot
+      # read the chart's array_merge() split config (it accepts only flat
+      # literal $CONFIG = [...] / array(...)). DATABASE_URL / REDIS_URL /
+      # NEXTCLOUD_URL env override config.php entirely, so the daemon runs
+      # without a config file.
+      {{- with include "nextcloud.extraInitContainers" (dict "Root" . "Component" $component) }}
+      initContainers:
+        {{- . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: notify-push
+          image: {{ include "nextcloud.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- include "nextcloud.containerCommon" (dict "Root" . "Component" $component) | nindent 10 }}
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+
+              urlencode() {
+                php -r 'echo rawurlencode($argv[1]);' "$1"
+              }
+
+              NC_DB_USER_ENC=$(urlencode "${NC_DB_USER}")
+              NC_DB_PASSWORD_ENC=$(urlencode "${NC_DB_PASSWORD}")
+              NC_REDIS_PASSWORD_ENC=$(urlencode "${NC_REDIS_PASSWORD}")
+              NC_REDIS_HOST_NORMALIZED="${NC_REDIS_HOST}"
+              case "$NC_REDIS_HOST_NORMALIZED" in
+                redis://*) NC_REDIS_HOST_NORMALIZED="${NC_REDIS_HOST_NORMALIZED#redis://}" ;;
+                rediss://*) NC_REDIS_HOST_NORMALIZED="${NC_REDIS_HOST_NORMALIZED#rediss://}" ;;
+                tls://*) NC_REDIS_HOST_NORMALIZED="${NC_REDIS_HOST_NORMALIZED#tls://}" ;;
+              esac
+
+              export DATABASE_URL="postgres://${NC_DB_USER_ENC}:${NC_DB_PASSWORD_ENC}@${NC_DB_HOST}:${NC_DB_PORT}/${NC_DB_NAME}"
+              export REDIS_URL="{{ ternary "rediss" "redis" .Values.redis.tls.enabled }}://:${NC_REDIS_PASSWORD_ENC}@${NC_REDIS_HOST_NORMALIZED}:${NC_REDIS_PORT}"
+              {{- if .Values.redis.tls.enabled }}
+              export REDIS_TLS_CA={{ include "nextcloud.systemCaBundlePath" . }}
+              {{- end }}
+              exec /usr/local/bin/nc-notify-push
+          env:
+            - { name: NEXTCLOUD_URL, value: "http://{{ include "nextcloud.componentName" (dict "Root" . "Component" "web") }}.{{ .Release.Namespace }}.svc.{{ .Values.global.clusterDomain }}" }
+            - { name: PORT, value: "7867" }
+            # notify_push is a Rust binary that cannot read the file-based
+            # config.php, so its DB/Redis creds come from env (its own helper,
+            # not the file volume). It uses no object storage, so NC_S3_* is
+            # omitted. notifyPushSecretKeys (when set) bypasses a transaction-
+            # mode PgBouncer pooler that breaks sqlx's named prepared statements.
+            {{- include "nextcloud.notifyPushDbEnv" . | nindent 12 }}
+            {{- with include "nextcloud.extraEnv" (dict "Root" . "Component" $component) }}
+            {{- . | nindent 12 }}
+            {{- end }}
+          ports:
+            - { name: http, containerPort: 7867, protocol: TCP }
+          # notify_push has no unauthenticated 2xx endpoint. TCP probes are
+          # sufficient: the daemon binds 7867 only after its startup self-test
+          # against DB / Redis / Nextcloud passes (src/main.rs:84), so a
+          # healthy listen means a functional service.
+          {{- include "nextcloud.probes" (dict "Root" . "Component" $component "Defaults" (dict
+                "liveness"  (dict "tcpSocket" (dict "port" "http") "initialDelaySeconds" 30 "periodSeconds" 30)
+                "readiness" (dict "tcpSocket" (dict "port" "http") "initialDelaySeconds" 5  "periodSeconds" 5))) | nindent 10 }}
+          resources:
+            {{- toYaml $w.resources | nindent 12 }}
+          {{- if $extraVolumeMounts }}
+          volumeMounts:
+            {{- $extraVolumeMounts | nindent 12 }}
+          {{- end }}
+        {{- with include "nextcloud.extraContainers" (dict "Root" . "Component" $component) }}
+        {{- . | nindent 8 }}
+        {{- end }}
+      {{- if $extraVolumes }}
+      volumes:
+        {{- $extraVolumes | nindent 8 }}
+      {{- end }}

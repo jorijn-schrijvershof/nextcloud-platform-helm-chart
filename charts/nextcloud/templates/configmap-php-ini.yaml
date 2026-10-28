@@ -1,0 +1,89 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "nextcloud.fullname" . }}-php-ini
+  labels:
+    {{- include "nextcloud.commonLabels" . | nindent 4 }}
+  {{- if .Values.gitops.argocd.enabled }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "-20"
+  {{- end }}
+data:
+  redis-session.ini: |
+    ; Session handler in Redis (dbindex 1, separate from app cache at dbindex 0).
+    ; The session.save_path is rendered by the init container into a separate
+    ; ini file (zz-redis-session-path.ini) because PHP cannot read env vars
+    ; inside .ini files.
+    session.save_handler = redis
+    redis.session.locking_enabled = 1
+    redis.session.lock_retries = -1
+    redis.session.lock_wait_time = 10000
+  zz-nextcloud-runtime.ini: |
+    ; Runtime defaults for serious Nextcloud deployments. postMaxSize defaults
+    ; above uploadLimit so multipart overhead does not reduce max upload size.
+    memory_limit = {{ .Values.php.memoryLimit }}
+    upload_max_filesize = {{ .Values.php.uploadLimit }}
+    post_max_size = {{ .Values.php.postMaxSize }}
+    max_execution_time = {{ .Values.php.maxExecutionTime }}
+    max_input_time = {{ .Values.php.maxInputTime }}
+    max_input_vars = {{ .Values.php.maxInputVars }}
+    max_file_uploads = {{ .Values.php.maxFileUploads }}
+    output_buffering = {{ .Values.php.outputBuffering }}
+    realpath_cache_size = {{ .Values.php.realpathCacheSize }}
+    realpath_cache_ttl = {{ .Values.php.realpathCacheTtl }}
+{{- if .Values.php.apcu.enabled }}
+  zz-nextcloud-apcu.ini: |
+    ; APCu is the local per-pod cache. Redis remains the distributed cache,
+    ; file-locking backend, and PHP session backend.
+    apc.enabled = 1
+    apc.shm_size = {{ .Values.php.apcu.shmSize }}
+    apc.enable_cli = {{ ternary 1 0 .Values.php.apcu.enableCli }}
+{{- end }}
+{{- if .Values.php.opcache.enabled }}
+  zz-nextcloud-opcache.ini: |
+    ; OPcache sizing for NC32/NC33-era images with baked apps. These overrides
+    ; land in conf.d after the image's defaults due to the `zz-` prefix.
+    opcache.enable = 1
+    opcache.memory_consumption = {{ .Values.php.opcache.memoryConsumption }}
+    opcache.max_accelerated_files = {{ .Values.php.opcache.maxAcceleratedFiles }}
+    opcache.interned_strings_buffer = {{ .Values.php.opcache.internedStringsBuffer }}
+    ; Nextcloud requires comments to be preserved in opcode.
+    opcache.save_comments = {{ ternary 1 0 .Values.php.opcache.saveComments }}
+    ; validate_timestamps=0 is safe only under this chart's immutable runtime
+    ; contract and requires pod rollout/FPM restart after code/config changes.
+    opcache.validate_timestamps = {{ ternary 1 0 .Values.php.opcache.validateTimestamps }}
+    opcache.jit = {{ ternary 1255 "off" .Values.php.opcache.jit.enabled }}
+    opcache.jit_buffer_size = {{ .Values.php.opcache.jit.bufferSize }}
+{{- end }}
+  www.conf: |
+    ; Override the upstream image's /usr/local/etc/php-fpm.d/www.conf wholesale.
+    ; Defaults are sized for the chart's 10Gi PHP pod limit: large shared caches
+    ; and bounded worker concurrency instead of optimistic per-pod fan-out.
+    [www]
+    user = www-data
+    group = www-data
+    listen = 127.0.0.1:9000
+    pm = {{ .Values.web.fpm.pm }}
+    pm.max_children = {{ .Values.web.fpm.maxChildren }}
+    pm.start_servers = {{ .Values.web.fpm.startServers }}
+    pm.min_spare_servers = {{ .Values.web.fpm.minSpareServers }}
+    pm.max_spare_servers = {{ .Values.web.fpm.maxSpareServers }}
+    ; Recycle workers periodically — caps memory leak impact.
+    pm.max_requests = {{ .Values.web.fpm.maxRequests }}
+    ; Backlog of accept(2) queue. nginx's fastcgi_pass waits in this queue
+    ; when all workers are busy.
+    listen.backlog = {{ .Values.web.fpm.listenBacklog }}
+    request_terminate_timeout = {{ .Values.web.fpm.requestTerminateTimeout }}
+    ; Status endpoint so we can poll worker pool depth + queue under load
+    ; via `curl --header 'X-Probe: 1' fastcgi://127.0.0.1:9000/status` from
+    ; a sidecar — disabled by the FPM nginx config but available internally.
+    pm.status_path = /fpm-status
+    ping.path = /fpm-ping
+{{- range $name, $contents := .Values.php.customIni }}
+  {{ $name }}: |
+{{ $contents | nindent 4 }}
+{{- end }}
+{{- range $name, $contents := .Values.web.fpm.customConfigs }}
+  {{ $name }}: |
+{{ $contents | nindent 4 }}
+{{- end }}

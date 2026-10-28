@@ -1,0 +1,310 @@
+suite: clamav workload
+release:
+  name: testrelease
+  namespace: nextcloud
+values:
+  - ../ci/values-minimal.yaml
+set:
+  clamav.enabled: true
+tests:
+  - it: ConfigMap is not rendered when clamav is disabled
+    set:
+      clamav.enabled: false
+    template: configmap-clamav.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: ConfigMap renders clamd.conf with StreamMaxLength from values
+    template: configmap-clamav.yaml
+    asserts:
+      - isKind:
+          of: ConfigMap
+      - matchRegex:
+          path: data["clamd.conf"]
+          pattern: "StreamMaxLength 17179869184"
+      - matchRegex:
+          path: data["clamd.conf"]
+          pattern: "TCPSocket 3310"
+      - matchRegex:
+          path: data["clamd.conf"]
+          pattern: "Foreground yes"
+      - matchRegex:
+          path: data["clamd.conf"]
+          pattern: "ConcurrentDatabaseReload yes"
+
+  - it: ConfigMap renders freshclam.conf with NotifyClamd
+    template: configmap-clamav.yaml
+    asserts:
+      - matchRegex:
+          path: data["freshclam.conf"]
+          pattern: "NotifyClamd /etc/clamav/clamd.conf"
+      - matchRegex:
+          path: data["freshclam.conf"]
+          pattern: "Checks 6"
+
+  - it: ConfigMap StreamMaxLength tracks overridden value
+    set:
+      clamav.streamMaxLength: 1073741824
+    template: configmap-clamav.yaml
+    asserts:
+      - matchRegex:
+          path: data["clamd.conf"]
+          pattern: "StreamMaxLength 1073741824"
+
+  - it: Deployment is not rendered when clamav is disabled
+    set:
+      clamav.enabled: false
+    template: deployment-clamav.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: Deployment renders with correct metadata
+    template: deployment-clamav.yaml
+    asserts:
+      - isKind:
+          of: Deployment
+      - equal:
+          path: metadata.name
+          value: testrelease-nextcloud-clamav
+      - equal:
+          path: metadata.labels["app.kubernetes.io/component"]
+          value: clamav
+
+  - it: Deployment has 2 replicas and correct strategy
+    template: deployment-clamav.yaml
+    asserts:
+      - equal:
+          path: spec.replicas
+          value: 2
+      - equal:
+          path: spec.strategy.rollingUpdate.maxSurge
+          value: 1
+      - equal:
+          path: spec.strategy.rollingUpdate.maxUnavailable
+          value: 0
+
+  - it: container uses /init-unprivileged command
+    template: deployment-clamav.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].command[0]
+          value: /init-unprivileged
+
+  - it: container resources include ClamAV memory and scratch headroom
+    template: deployment-clamav.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].resources.requests.memory
+          value: 2Gi
+      - equal:
+          path: spec.template.spec.containers[0].resources.limits.memory
+          value: 4Gi
+      - equal:
+          path: spec.template.spec.containers[0].resources.requests["ephemeral-storage"]
+          value: 2Gi
+      - equal:
+          path: spec.template.spec.containers[0].resources.limits["ephemeral-storage"]
+          value: 4Gi
+
+  - it: container runs as UID 100 with ROFS
+    template: deployment-clamav.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.runAsUser
+          value: 100
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.runAsGroup
+          value: 101
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem
+          value: true
+
+  - it: container has startup, readiness, and liveness probes
+    template: deployment-clamav.yaml
+    asserts:
+      - isNotNull:
+          path: spec.template.spec.containers[0].startupProbe
+      - isNotNull:
+          path: spec.template.spec.containers[0].readinessProbe
+      - isNotNull:
+          path: spec.template.spec.containers[0].livenessProbe
+
+  - it: startup probe uses tcpSocket on port 3310
+    template: deployment-clamav.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].startupProbe.tcpSocket.port
+          value: clamd
+
+  - it: readiness probe uses exec PING/PONG check
+    template: deployment-clamav.yaml
+    asserts:
+      - isNotNull:
+          path: spec.template.spec.containers[0].readinessProbe.exec
+
+  - it: liveness probe uses tcpSocket
+    template: deployment-clamav.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].livenessProbe.tcpSocket.port
+          value: clamd
+
+  - it: mounts config ConfigMap at /etc/clamav
+    template: deployment-clamav.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: config
+            mountPath: /etc/clamav/clamd.conf
+            subPath: clamd.conf
+            readOnly: true
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: config
+            mountPath: /etc/clamav/freshclam.conf
+            subPath: freshclam.conf
+            readOnly: true
+
+  - it: mounts sigdb emptyDir when freshclam is enabled
+    template: deployment-clamav.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: sigdb
+            mountPath: /var/lib/clamav
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: sigdb
+            emptyDir:
+              sizeLimit: 1Gi
+
+  - it: omits sigdb volume when freshclam is disabled
+    set:
+      clamav.freshclam.enabled: false
+    template: deployment-clamav.yaml
+    asserts:
+      - notContains:
+          path: spec.template.spec.volumes
+          content:
+            name: sigdb
+            emptyDir:
+              sizeLimit: 1Gi
+
+  - it: sets CLAMAV_NO_FRESHCLAMD when freshclam is disabled
+    set:
+      clamav.freshclam.enabled: false
+    template: deployment-clamav.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CLAMAV_NO_FRESHCLAMD
+            value: "true"
+
+  - it: does not set CLAMAV_NO_FRESHCLAMD when freshclam is enabled
+    template: deployment-clamav.yaml
+    asserts:
+      - isNull:
+          path: spec.template.spec.containers[0].env
+
+  - it: mounts tmp and run emptyDirs
+    template: deployment-clamav.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: tmp
+            emptyDir: {}
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: run
+            emptyDir: {}
+
+  - it: Service is not rendered when clamav is disabled
+    set:
+      clamav.enabled: false
+    template: service-clamav.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: Service renders with correct port and selector
+    template: service-clamav.yaml
+    asserts:
+      - isKind:
+          of: Service
+      - equal:
+          path: metadata.name
+          value: testrelease-nextcloud-clamav
+      - equal:
+          path: spec.type
+          value: ClusterIP
+      - contains:
+          path: spec.ports
+          content:
+            name: clamd
+            port: 3310
+            targetPort: clamd
+            protocol: TCP
+      - equal:
+          path: spec.selector["app.kubernetes.io/component"]
+          value: clamav
+
+  - it: PDB is rendered when clamav is enabled
+    template: pdb.yaml
+    documentSelector:
+      path: metadata.name
+      value: testrelease-nextcloud-clamav
+    asserts:
+      - equal:
+          path: spec.maxUnavailable
+          value: 1
+
+  - it: PDB is not rendered for clamav when disabled
+    set:
+      clamav.enabled: false
+    template: pdb.yaml
+    asserts:
+      - hasDocuments:
+          count: 3
+
+  - it: PDB is not rendered for dedicated preview CronJob
+    set:
+      previews.generator.mode: dedicatedCronJob
+    template: pdb.yaml
+    asserts:
+      - hasDocuments:
+          count: 4
+      - equal:
+          path: metadata.name
+          value: testrelease-nextcloud-web
+        documentIndex: 0
+      - equal:
+          path: metadata.name
+          value: testrelease-nextcloud-notify-push
+        documentIndex: 1
+      - equal:
+          path: metadata.name
+          value: testrelease-nextcloud-imaginary
+        documentIndex: 2
+      - equal:
+          path: metadata.name
+          value: testrelease-nextcloud-clamav
+        documentIndex: 3
+
+  - it: fails when both clamav image tag and digest are set
+    set:
+      clamav.enabled: true
+      clamav.image.tag: "1.4"
+      clamav.image.digest: "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    template: deployment-web.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: "nextcloud: clamav.image.tag and clamav.image.digest are mutually exclusive; set one, not both"

@@ -1,0 +1,47 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ include "nextcloud.fullname" . }}-test-connectivity
+  labels:
+    {{- include "nextcloud.commonLabels" . | nindent 4 }}
+  annotations:
+    "helm.sh/hook": test
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  restartPolicy: Never
+  serviceAccountName: {{ include "nextcloud.serviceAccountName" . }}
+  automountServiceAccountToken: false
+  {{- with .Values.global.imagePullSecrets }}
+  imagePullSecrets: {{- toYaml . | nindent 2 }}
+  {{- end }}
+  securityContext:
+    {{- toYaml .Values.global.podSecurityContext | nindent 4 }}
+  initContainers:
+    {{- include "nextcloud.renderConfigInitContainer" . | nindent 4 }}
+  containers:
+    - name: connectivity
+      image: {{ include "nextcloud.image" . }}
+      securityContext:
+        {{- toYaml .Values.global.containerSecurityContext | nindent 8 }}
+      command: ["sh","-c"]
+      args:
+        - |
+          set -e
+          echo "=== occ status ==="
+          php /var/www/html/occ status
+          echo "=== occ db:status ==="
+          php /var/www/html/occ db:status || true
+          echo "=== Redis ping (dbindex 0) via phpredis ==="
+          REDIS_HOST="$(cat /nc-secrets/redis/host)"
+          REDIS_PORT="$(cat /nc-secrets/redis/port)"
+          REDIS_PASSWORD="$(cat /nc-secrets/redis/password)"
+          export REDIS_HOST REDIS_PORT REDIS_PASSWORD
+          php -r '$r = new Redis(); $r->connect(getenv("REDIS_HOST"), (int) getenv("REDIS_PORT"), 2); if (getenv("REDIS_PASSWORD")) { $r->auth(getenv("REDIS_PASSWORD")); } echo $r->ping() ? "PONG\n" : "REDIS FAIL\n"; $r->close();'
+          echo "=== S3 objectstore config loaded ==="
+          php /var/www/html/occ config:system:get objectstore | head -10
+          echo "PASS"
+      volumeMounts:
+        {{- include "nextcloud.configVolumeMounts" . | nindent 8 }}
+        {{- include "nextcloud.scratchVolumeMounts" . | nindent 8 }}
+  volumes:
+    {{- include "nextcloud.configVolumes" . | nindent 4 }}

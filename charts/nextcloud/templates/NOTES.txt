@@ -1,0 +1,112 @@
+{{- $ccPlaintext := list -}}
+{{- range .Values.customCommands.extraEnv -}}
+{{- if hasKey . "value" -}}
+{{- $ccPlaintext = append $ccPlaintext .name -}}
+{{- end -}}
+{{- end -}}
+{{- $webName := include "nextcloud.componentName" (dict "Root" . "Component" "web") -}}
+{{- $notifyPushName := include "nextcloud.componentName" (dict "Root" . "Component" "notify-push") -}}
+{{- $clamavName := include "nextcloud.componentName" (dict "Root" . "Component" "clamav") -}}
+{{- $metricsName := include "nextcloud.componentName" (dict "Root" . "Component" "metrics") -}}
+{{- $routingEnabled := or .Values.routing.gateway.enabled .Values.routing.ingress.enabled .Values.routing.ingressRoute.enabled -}}
+{{- if $ccPlaintext }}
+WARNING: customCommands.extraEnv contains plaintext value(s): {{ join ", " $ccPlaintext }}
+  Plaintext env values land in the rendered manifest, `kubectl describe job`,
+  and the container's process args. For secrets use valueFrom.secretKeyRef;
+  for non-secret config use valueFrom.configMapKeyRef.
+
+{{ end -}}
+{{- if .Values.nextcloudConfig.extra }}
+WARNING: nextcloudConfig.extra is rendered into a non-secret ConfigMap.
+  Never place passwords, tokens, credentials, or other secrets in this block.
+
+{{ end -}}
+{{- if and .Values.image.tag (not .Values.image.digest) }}
+NOTICE: image.tag is set. For production, prefer image.digest pinning so a
+  registry tag mutation cannot change the runtime behind this release.
+
+{{ end -}}
+{{- if not $routingEnabled }}
+NOTICE: chart-managed routing is disabled. Traffic must reach the web and
+  notify_push Services through another operator-managed path.
+
+{{ end -}}
+Nextcloud HA chart deployed.
+
+Release:      {{ .Release.Name }}
+Namespace:    {{ .Release.Namespace }}
+Chart:        {{ .Chart.Name }} {{ .Chart.Version }}
+Nextcloud:    {{ .Chart.AppVersion }}
+Image:        {{ include "nextcloud.image" . }}
+Public host:  {{ .Values.publicHost }}
+{{- if .Values.routing.gateway.enabled }}
+Routing:      Gateway API -> {{ .Values.routing.gateway.namespace }}/{{ .Values.routing.gateway.name }}
+{{- else if .Values.routing.ingress.enabled }}
+Routing:      Ingress (class: {{ .Values.routing.ingress.className | default "<cluster default>" }})
+{{- else if .Values.routing.ingressRoute.enabled }}
+Routing:      Traefik IngressRoute (entryPoints: {{ join "," .Values.routing.ingressRoute.entryPoints }})
+{{- else }}
+Routing:      none
+{{- end }}
+Workloads:    web={{ .Values.web.replicas }} notify_push={{ .Values.notifyPush.replicas }}{{ if .Values.imaginary.enabled }} imaginary={{ .Values.imaginary.replicas }}{{ end }}{{ if .Values.clamav.enabled }} clamav={{ .Values.clamav.replicas }}{{ end }}{{ if .Values.metrics.enabled }} metrics={{ .Values.metrics.replicas }}{{ end }}
+
+Required existing Secrets:
+  Admin:      {{ .Values.adminUser.secretKeys.password.secretName }} (first install only)
+  Instance:   {{ .Values.instance.secretKeys.secret.secretName }} (permanent; do not rotate)
+  Postgres:   {{ .Values.database.secretKeys.password.secretName }}
+  Redis:      {{ .Values.redis.secretKeys.password.secretName }}
+  S3:         {{ .Values.objectStore.secretKeys.secret.secretName }}
+{{- if .Values.serverinfo.tokenSecret.secretName }}
+  Serverinfo: {{ .Values.serverinfo.tokenSecret.secretName }}
+{{- end }}
+{{- if and .Values.routing.ingress.enabled .Values.routing.ingress.tls.enabled .Values.routing.ingress.tls.secretName }}
+  TLS:        {{ .Values.routing.ingress.tls.secretName }} (referenced, not provisioned)
+{{- else if and .Values.routing.ingressRoute.enabled .Values.routing.ingressRoute.tls.enabled .Values.routing.ingressRoute.tls.secretName }}
+  TLS:        {{ .Values.routing.ingressRoute.tls.secretName }} (referenced, not provisioned)
+{{- end }}
+
+Next steps:
+  kubectl -n {{ .Release.Namespace }} get pods,jobs
+  helm test {{ .Release.Name }} -n {{ .Release.Namespace }}
+  helm get notes {{ .Release.Name }} -n {{ .Release.Namespace }}
+
+Ad-hoc occ command:
+  kubectl -n {{ .Release.Namespace }} exec -it deploy/{{ $webName }} \
+    -- su -s /bin/sh www-data -c "php occ status"
+{{- if include "nextcloud.notifyPush.enabled" . }}
+
+notify_push:
+  Service:       {{ $notifyPushName }}:7867
+  Base endpoint: {{ include "nextcloud.notifyPushBaseEndpoint" . }}
+  Check config:
+    kubectl -n {{ .Release.Namespace }} exec -it deploy/{{ $webName }} \
+      -- su -s /bin/sh www-data -c "php occ config:app:get notify_push base_endpoint"
+
+{{- end }}
+{{- if .Values.clamav.enabled }}
+
+ClamAV / files_antivirus:
+  Service:          {{ $clamavName }}:3310
+  Stream max bytes: {{ .Values.clamav.streamMaxLength | int64 }}
+  Freshclam:        {{ if .Values.clamav.freshclam.enabled }}enabled{{ else }}disabled (using image pre-seeded DB){{ end }}
+  Check reachability:
+    kubectl -n {{ .Release.Namespace }} exec -it deploy/{{ $webName }} \
+      -- su -s /bin/sh www-data -c "php occ files_antivirus:status"
+
+{{- end }}
+{{- if .Values.metrics.enabled }}
+
+Metrics:
+  Exporter Service: {{ $metricsName }}:9205
+  Token Secret:     {{ .Values.serverinfo.tokenSecret.secretName }}
+  ServiceMonitor:   {{ if .Values.metrics.serviceMonitor.enabled }}enabled{{ else }}disabled{{ end }}
+{{- end }}
+
+Lifecycle notes:
+  The lifecycle Job handles first install and checks installed databases for
+  pending Nextcloud core/app migrations before workloads roll forward. Before
+  Nextcloud major upgrades, back up the database and object storage, then wait
+  for background migrations to finish before starting the next major upgrade.
+
+  Runbook:
+    https://code.jorijn.dev/nextcloud-platform/helm-chart/src/branch/main/charts/nextcloud/docs/upgrades

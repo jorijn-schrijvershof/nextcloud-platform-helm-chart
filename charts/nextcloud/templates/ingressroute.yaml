@@ -1,0 +1,52 @@
+{{- if .Values.routing.ingressRoute.enabled }}
+{{- /* Single resource for both web and notify_push: IngressRoute attaches
+       middleware per-route, so the StripPrefix only binds to the push route —
+       no cross-route contamination, unlike classic Ingress (hence one file). */ -}}
+{{- $subpath := eq (include "nextcloud.notifyPushPathPrefix" .) "/push" -}}
+apiVersion: {{ .Values.routing.ingressRoute.apiVersion }}
+kind: IngressRoute
+metadata:
+  name: {{ include "nextcloud.componentName" (dict "Root" . "Component" "web") }}
+  labels:
+    {{- include "nextcloud.commonLabels" . | nindent 4 }}
+    {{- /* One resource serves both routes; named after the primary (web)
+           component via componentName, hence the web component label. */}}
+    app.kubernetes.io/component: web
+    {{- with .Values.routing.ingressRoute.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- with .Values.routing.ingressRoute.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  entryPoints:
+    {{- toYaml .Values.routing.ingressRoute.entryPoints | nindent 4 }}
+  routes:
+    - kind: Rule
+      match: Host(`{{ .Values.publicHost }}`)
+      {{- with .Values.routing.ingressRoute.middlewares }}
+      middlewares:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      services:
+        - name: {{ include "nextcloud.componentName" (dict "Root" . "Component" "web") }}
+          port: {{ include "nextcloud.componentPort" (dict "Component" "web") }}
+    - kind: Rule
+      match: Host(`{{ include "nextcloud.notifyPushHost" . }}`){{ if $subpath }} && PathPrefix(`/push`){{ end }}
+      {{- if $subpath }}
+      middlewares:
+        - name: {{ include "nextcloud.componentName" (dict "Root" . "Component" "notify-push") }}
+      {{- end }}
+      services:
+        - name: {{ include "nextcloud.componentName" (dict "Root" . "Component" "notify-push") }}
+          port: {{ include "nextcloud.componentPort" (dict "Component" "notify-push") }}
+  {{- if .Values.routing.ingressRoute.tls.enabled }}
+  {{- if .Values.routing.ingressRoute.tls.secretName }}
+  tls:
+    secretName: {{ .Values.routing.ingressRoute.tls.secretName }}
+  {{- else }}
+  tls: {}
+  {{- end }}
+  {{- end }}
+{{- end }}

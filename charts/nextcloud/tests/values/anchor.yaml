@@ -1,0 +1,48 @@
+# Proves the documented YAML merge-key (`<<: *anchor`) pattern works in Helm
+# values — the recommended way to avoid repeating secretName across keys.
+# If Helm mishandled merge-keys the chart would fail to render (empty secretName).
+
+image:
+  repository: code.jorijn.dev/nextcloud-platform/image-template
+  tag: "32.0.10-1"
+
+publicHost: cloud.example.com
+
+adminUser:
+  secretKeys:
+    username: { secretName: nc-admin, key: username }
+    password: { secretName: nc-admin, key: password }
+
+instance:
+  secretKeys:
+    instanceid:   { secretName: nc-instance, key: instanceid }
+    passwordsalt: { secretName: nc-instance, key: passwordsalt }
+    secret:       { secretName: nc-instance, key: secret }
+
+database:
+  secretKeys:
+    host:     { <<: &dbref { secretName: nc-db }, key: host }
+    port:     { <<: *dbref, key: port }
+    name:     { <<: *dbref, key: dbname }
+    user:     { <<: *dbref, key: username }
+    password: { <<: *dbref, key: password }
+
+redis:
+  secretKeys:
+    host:     { secretName: nc-redis, key: host }
+    port:     { secretName: nc-redis, key: port }
+    password: { secretName: nc-redis, key: password }
+
+objectStore:
+  secretKeys:
+    endpoint: { secretName: nc-s3, key: endpoint }
+    bucket:   { secretName: nc-s3, key: bucket }
+    region:   { secretName: nc-s3, key: region }
+    key:      { secretName: nc-s3, key: key }
+    secret:   { secretName: nc-s3, key: secret }
+
+trustedProxies:
+  - "10.0.0.0/8"
+
+imaginary:
+  enabled: true

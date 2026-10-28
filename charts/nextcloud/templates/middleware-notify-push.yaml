@@ -1,0 +1,23 @@
+{{- if and .Values.routing.ingressRoute.enabled (eq (include "nextcloud.notifyPushPathPrefix" .) "/push") }}
+{{- /* Only in subpath mode: strips /push so the daemon (which listens at /)
+       receives the bare path. apiVersion tracks the IngressRoute's group so a
+       Traefik v2/v3 override stays consistent across both resources. */ -}}
+apiVersion: {{ .Values.routing.ingressRoute.apiVersion }}
+kind: Middleware
+metadata:
+  name: {{ include "nextcloud.componentName" (dict "Root" . "Component" "notify-push") }}
+  labels:
+    {{- include "nextcloud.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/component: notify-push
+    {{- with .Values.routing.ingressRoute.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- with .Values.routing.ingressRoute.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  stripPrefix:
+    prefixes:
+      - /push
+{{- end }}

@@ -1,0 +1,134 @@
+suite: rbac-upgrade
+release:
+  name: testrelease
+  namespace: nextcloud
+  revision: 2
+values:
+  - ../ci/values-minimal.yaml
+templates:
+  - rbac-upgrade.yaml
+tests:
+  - it: creates a dedicated upgrade ServiceAccount
+    documentIndex: 0
+    asserts:
+      - equal:
+          path: kind
+          value: ServiceAccount
+      - equal:
+          path: metadata.name
+          value: testrelease-nextcloud-upgrade
+      - equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: pre-install,pre-upgrade
+      - equal:
+          path: metadata.annotations["helm.sh/hook-weight"]
+          value: "-20"
+
+  - it: creates a Role scoped to chart-owned upgrade targets
+    documentIndex: 1
+    asserts:
+      - equal:
+          path: kind
+          value: Role
+      - equal:
+          path: metadata.name
+          value: testrelease-nextcloud-upgrade
+      - contains:
+          path: rules
+          content:
+            apiGroups: [apps]
+            resources: [deployments]
+            resourceNames:
+              - testrelease-nextcloud-web
+              - testrelease-nextcloud-notify-push
+            verbs: [get, patch]
+      - contains:
+          path: rules
+          content:
+            apiGroups: [apps]
+            resources: [deployments/scale]
+            resourceNames:
+              - testrelease-nextcloud-web
+              - testrelease-nextcloud-notify-push
+            verbs: [get, update, patch]
+      - contains:
+          path: rules
+          content:
+            apiGroups: [batch]
+            resources: [cronjobs]
+            resourceNames:
+              - testrelease-nextcloud-cron
+            verbs: [get, patch]
+      - notContains:
+          path: rules
+          content:
+            apiGroups: [apps]
+            resources: [deployments]
+            verbs: [get, list, patch]
+      - notContains:
+          path: rules
+          content:
+            apiGroups: [batch]
+            resources: [cronjobs]
+            verbs: [get, patch]
+      - contains:
+          path: rules
+          content:
+            apiGroups: [batch]
+            resources: [jobs]
+            verbs: [get, list, watch]
+      - contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: [pods]
+            verbs: [get, list, watch]
+
+  - it: grants preview CronJob patch access when dedicated preview generation is enabled
+    documentIndex: 1
+    set:
+      previews.generator.mode: dedicatedCronJob
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: [batch]
+            resources: [cronjobs]
+            resourceNames:
+              - testrelease-nextcloud-cron
+              - testrelease-nextcloud-preview
+            verbs: [get, patch]
+
+  - it: creates a RoleBinding linking SA to Role
+    documentIndex: 2
+    asserts:
+      - equal:
+          path: kind
+          value: RoleBinding
+      - equal:
+          path: metadata.name
+          value: testrelease-nextcloud-upgrade
+      - equal:
+          path: subjects[0].name
+          value: testrelease-nextcloud-upgrade
+      - equal:
+          path: roleRef.name
+          value: testrelease-nextcloud-upgrade
+
+  - it: skips chart-owned Role and RoleBinding when upgrade RBAC creation is disabled
+    set:
+      jobs:
+        upgrade:
+          rbac:
+            create: false
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: kind
+          value: ServiceAccount
+        documentIndex: 0
+      - equal:
+          path: metadata.name
+          value: testrelease-nextcloud-upgrade
+        documentIndex: 0

@@ -1,0 +1,145 @@
+suite: ingress
+release:
+  name: testrelease
+  namespace: nextcloud
+values:
+  - ../ci/values-minimal.yaml
+tests:
+  - it: web Ingress is not rendered when routing.ingress.enabled is false
+    template: ingress-web.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: notify-push Ingress is not rendered when routing.ingress.enabled is false
+    template: ingress-notify-push.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: web Ingress routes publicHost to the web Service on the http port
+    template: ingress-web.yaml
+    set:
+      routing.ingress.enabled: true
+      routing.ingress.className: nginx
+      notifyPush.routing.mode: subpath
+    asserts:
+      - isKind:
+          of: Ingress
+      - equal:
+          path: spec.ingressClassName
+          value: nginx
+      - equal:
+          path: spec.rules[0].host
+          value: cloud.example.com
+      - equal:
+          path: spec.rules[0].http.paths[0].path
+          value: /
+      - equal:
+          path: spec.rules[0].http.paths[0].pathType
+          value: Prefix
+      - equal:
+          path: spec.rules[0].http.paths[0].backend.service.name
+          value: testrelease-nextcloud-web
+      - equal:
+          path: spec.rules[0].http.paths[0].backend.service.port.number
+          value: 80
+      - notExists:
+          path: spec.tls
+
+  - it: web Ingress emits a tls block referencing the existing Secret when enabled
+    template: ingress-web.yaml
+    set:
+      routing.ingress.enabled: true
+      routing.ingress.tls.enabled: true
+      routing.ingress.tls.secretName: nc-tls
+      notifyPush.routing.mode: subpath
+    asserts:
+      - equal:
+          path: spec.tls[0].secretName
+          value: nc-tls
+      - equal:
+          path: spec.tls[0].hosts[0]
+          value: cloud.example.com
+
+  - it: notify-push Ingress uses the dedicated host with a plain / path in hostname mode
+    template: ingress-notify-push.yaml
+    set:
+      routing.ingress.enabled: true
+      notifyPush.routing.mode: hostname
+      notifyPush.routing.host: push.example.com
+    asserts:
+      - isKind:
+          of: Ingress
+      - equal:
+          path: spec.rules[0].host
+          value: push.example.com
+      - equal:
+          path: spec.rules[0].http.paths[0].path
+          value: /
+      - equal:
+          path: spec.rules[0].http.paths[0].backend.service.name
+          value: testrelease-nextcloud-notify-push
+      - equal:
+          path: spec.rules[0].http.paths[0].backend.service.port.number
+          value: 7867
+
+  - it: notify-push Ingress uses publicHost and the /push path in subpath mode
+    template: ingress-notify-push.yaml
+    set:
+      routing.ingress.enabled: true
+      notifyPush.routing.mode: subpath
+    asserts:
+      - equal:
+          path: spec.rules[0].host
+          value: cloud.example.com
+      - equal:
+          path: spec.rules[0].http.paths[0].path
+          value: /push
+
+  - it: web Ingress carries operator-supplied annotations and never a controller default
+    template: ingress-web.yaml
+    set:
+      routing.ingress.enabled: true
+      routing.ingress.annotations:
+        nginx.ingress.kubernetes.io/proxy-body-size: "0"
+      notifyPush.routing.mode: subpath
+    asserts:
+      - equal:
+          path: metadata.annotations["nginx.ingress.kubernetes.io/proxy-body-size"]
+          value: "0"
+
+  - it: web Ingress omits ingressClassName when className is empty
+    template: ingress-web.yaml
+    set:
+      routing.ingress.enabled: true
+      notifyPush.routing.mode: subpath
+      routing.ingress.className: ""
+    asserts:
+      - notExists:
+          path: spec.ingressClassName
+
+  - it: notify-push Ingress defaults tls hosts to notifyPushHost
+    template: ingress-notify-push.yaml
+    set:
+      routing.ingress.enabled: true
+      notifyPush.routing.mode: hostname
+      notifyPush.routing.host: push.example.com
+      routing.ingress.tls.enabled: true
+      routing.ingress.tls.secretName: nc-tls
+    asserts:
+      - equal:
+          path: spec.tls[0].secretName
+          value: nc-tls
+      - equal:
+          path: spec.tls[0].hosts[0]
+          value: push.example.com
+
+  - it: notify-push Ingress omits tls when tls is disabled
+    template: ingress-notify-push.yaml
+    set:
+      routing.ingress.enabled: true
+      notifyPush.routing.mode: subpath
+    asserts:
+      - notExists:
+          path: spec.tls

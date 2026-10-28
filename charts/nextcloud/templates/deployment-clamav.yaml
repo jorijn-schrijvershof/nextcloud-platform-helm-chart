@@ -1,0 +1,101 @@
+{{- if .Values.clamav.enabled -}}
+{{- $component := "clamav" -}}
+{{- $w := include "nextcloud.mergeWorkload" (dict "Root" . "Component" $component) | fromYaml -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "nextcloud.componentName" (dict "Root" . "Component" $component) }}
+  labels:
+    {{- include "nextcloud.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/component: {{ $component }}
+  {{- with include "nextcloud.commonAnnotations" . }}
+  annotations:
+    {{- . | nindent 4 }}
+  {{- end }}
+spec:
+  replicas: {{ $w.replicas }}
+  {{- with $w.strategy }}
+  strategy:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "nextcloud.selectorLabels" (dict "Root" . "Component" $component) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "nextcloud.selectorLabels" (dict "Root" . "Component" $component) | nindent 8 }}
+        {{- with $w.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap-clamav.yaml") . | sha256sum }}
+        {{- with $w.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- include "nextcloud.podSpec" (dict "Root" . "Component" $component) | nindent 6 }}
+      {{- with include "nextcloud.extraInitContainers" (dict "Root" . "Component" $component) }}
+      initContainers:
+        {{- . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: clamd
+          image: {{ include "nextcloud.clamavImage" . }}
+          imagePullPolicy: {{ $w.image.pullPolicy }}
+          command: ["/init-unprivileged"]
+          securityContext:
+            runAsUser: {{ $w.runAsUser }}
+            runAsGroup: {{ $w.runAsGroup }}
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+            seccompProfile: { type: RuntimeDefault }
+            readOnlyRootFilesystem: true
+          ports:
+            - { name: clamd, containerPort: 3310, protocol: TCP }
+          {{- include "nextcloud.probes" (dict "Root" . "Component" $component "Defaults" (dict
+                "startup"   (dict "tcpSocket" (dict "port" "clamd") "periodSeconds" 5 "failureThreshold" 36)
+                "readiness" (dict "exec" (dict "command" (list "sh" "-c" "echo PING | nc 127.0.0.1 3310 | grep -q PONG")) "periodSeconds" 10 "failureThreshold" 3)
+                "liveness"  (dict "tcpSocket" (dict "port" "clamd") "periodSeconds" 30 "failureThreshold" 3))) | nindent 10 }}
+          resources:
+            {{- toYaml $w.resources | nindent 12 }}
+          {{- $extraEnv := include "nextcloud.extraEnv" (dict "Root" . "Component" $component) -}}
+          {{- if or (not $w.freshclam.enabled) $extraEnv }}
+          env:
+            {{- if not $w.freshclam.enabled }}
+            - { name: CLAMAV_NO_FRESHCLAMD, value: "true" }
+            {{- end }}
+            {{- with $extraEnv }}
+            {{- . | nindent 12 }}
+            {{- end }}
+          {{- end }}
+          volumeMounts:
+            - { name: config, mountPath: /etc/clamav/clamd.conf, subPath: clamd.conf, readOnly: true }
+            - { name: config, mountPath: /etc/clamav/freshclam.conf, subPath: freshclam.conf, readOnly: true }
+            {{- if $w.freshclam.enabled }}
+            - { name: sigdb, mountPath: /var/lib/clamav }
+            {{- end }}
+            - { name: tmp, mountPath: /tmp }
+            - { name: run, mountPath: /run/clamav }
+            {{- with include "nextcloud.extraVolumeMounts" (dict "Root" . "Component" $component) }}
+            {{- . | nindent 12 }}
+            {{- end }}
+        {{- with include "nextcloud.extraContainers" (dict "Root" . "Component" $component) }}
+        {{- . | nindent 8 }}
+        {{- end }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "nextcloud.componentName" (dict "Root" . "Component" $component) }}-config
+        {{- if $w.freshclam.enabled }}
+        - name: sigdb
+          emptyDir: { sizeLimit: 1Gi }
+        {{- end }}
+        - name: tmp
+          emptyDir: {}
+        - name: run
+          emptyDir: {}
+        {{- with include "nextcloud.extraVolumes" (dict "Root" . "Component" $component) }}
+        {{- . | nindent 8 }}
+        {{- end }}
+{{- end -}}

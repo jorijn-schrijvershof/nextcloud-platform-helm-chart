@@ -1,0 +1,11 @@
+# Minimal public overlay. Merge with required Secret references, for example:
+# helm template testrelease charts/nextcloud \
+#   -f charts/nextcloud/ci/values-minimal.yaml \
+#   -f examples/minimal-values.yaml
+
+publicHost: cloud.example.test
+trustedProxies: []
+
+image:
+  repository: ghcr.io/example/nextcloud-poc
+  tag: "32.0.10-1"

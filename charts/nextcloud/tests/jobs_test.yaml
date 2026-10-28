@@ -1,0 +1,1095 @@
+suite: jobs
+templates:
+  - job-lifecycle.yaml
+  - job-post-upgrade.yaml
+  - job-apps.yaml
+  - configmap-config.yaml
+  - configmap-rendered-config.yaml
+  - configmap-php-ini.yaml
+  - serviceaccount.yaml
+  - rbac-upgrade.yaml
+release:
+  name: testrelease
+  namespace: nextcloud
+  revision: 1
+values:
+  - ../ci/values-minimal.yaml
+set:
+  collabora:
+    url: https://collabora.example.com
+tests:
+  - it: lifecycle Job uses default Helm hook annotations
+    template: job-lifecycle.yaml
+    asserts:
+      - equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: post-install,pre-upgrade
+      - equal:
+          path: metadata.annotations["helm.sh/hook-weight"]
+          value: "-10"
+      - equal:
+          path: metadata.annotations["helm.sh/hook-delete-policy"]
+          value: before-hook-creation
+
+  - it: lifecycle Job runs nc-lifecycle.sh
+    template: job-lifecycle.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].command[0]
+          value: /usr/local/bin/nc-lifecycle.sh
+
+  - it: lifecycle Job uses the dedicated upgrade ServiceAccount
+    template: job-lifecycle.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: testrelease-nextcloud-upgrade
+
+  - it: lifecycle Job supports topologySpread with the component selector default
+    template: job-lifecycle.yaml
+    set:
+      jobs.lifecycle.topologySpread:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+    asserts:
+      - equal:
+          path: spec.template.spec.topologySpreadConstraints[0].labelSelector.matchLabels["app.kubernetes.io/component"]
+          value: lifecycle
+      - equal:
+          path: spec.template.spec.topologySpreadConstraints[0].topologyKey
+          value: kubernetes.io/hostname
+
+  - it: lifecycle Job injects orchestration env vars
+    template: job-lifecycle.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NAMESPACE
+            value: nextcloud
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: WEB_NAME
+            value: testrelease-nextcloud-web
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NOTIFY_PUSH_NAME
+            value: testrelease-nextcloud-notify-push
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CRON_NAME
+            value: testrelease-nextcloud-cron
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CRON_DRAIN_TIMEOUT_SECONDS
+            value: "300"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PREVIEW_GENERATOR_MODE
+            value: backgroundJob
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PREVIEW_CRON_NAME
+            value: testrelease-nextcloud-preview
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DB_TOUCHING_POD_SELECTOR
+            value: "app.kubernetes.io/instance=testrelease,app.kubernetes.io/component in (web,notify-push)"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CRON_JOB_SELECTOR
+            value: "app.kubernetes.io/instance=testrelease,app.kubernetes.io/component=cron"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PREVIEW_JOB_SELECTOR
+            value: "app.kubernetes.io/instance=testrelease,app.kubernetes.io/component=preview"
+
+  - it: lifecycle Job includes preview CronJob mode when dedicated generator is enabled
+    template: job-lifecycle.yaml
+    set:
+      previews.generator.mode: dedicatedCronJob
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PREVIEW_GENERATOR_MODE
+            value: dedicatedCronJob
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PREVIEW_CRON_NAME
+            value: testrelease-nextcloud-preview
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DB_TOUCHING_POD_SELECTOR
+            value: "app.kubernetes.io/instance=testrelease,app.kubernetes.io/component in (web,notify-push)"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PREVIEW_JOB_SELECTOR
+            value: "app.kubernetes.io/instance=testrelease,app.kubernetes.io/component=preview"
+
+  - it: apps Job runs before post-upgrade indices Job
+    template: job-apps.yaml
+    asserts:
+      - equal:
+          path: metadata.annotations["helm.sh/hook-weight"]
+          value: "10"
+
+  - it: post-upgrade Job uses post-upgrade hook with weight 20 (runs after apps Job)
+    template: job-post-upgrade.yaml
+    asserts:
+      - equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: post-upgrade
+      - equal:
+          path: metadata.annotations["helm.sh/hook-weight"]
+          value: "20"
+
+  - it: lifecycle Job has activeDeadlineSeconds 3600 and backoffLimit 0
+    template: job-lifecycle.yaml
+    asserts:
+      - equal:
+          path: spec.activeDeadlineSeconds
+          value: 3600
+      - equal:
+          path: spec.backoffLimit
+          value: 0
+
+  - it: lifecycle Job renders configured resources
+    template: job-lifecycle.yaml
+    set:
+      jobs.lifecycle.resources:
+        requests: { cpu: 100m, memory: 256Mi }
+        limits: { memory: 1Gi }
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].resources.requests.cpu
+          value: 100m
+      - equal:
+          path: spec.template.spec.containers[0].resources.limits.memory
+          value: 1Gi
+
+  - it: lifecycle Job default resources leave headroom for PHP memory_limit plus APCu
+    template: job-lifecycle.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].resources.requests.memory
+          value: 512Mi
+      - equal:
+          path: spec.template.spec.containers[0].resources.limits.memory
+          value: 2Gi
+      - equal:
+          path: spec.template.spec.containers[0].resources.requests["ephemeral-storage"]
+          value: 1Gi
+      - equal:
+          path: spec.template.spec.containers[0].resources.limits["ephemeral-storage"]
+          value: 5Gi
+
+  - it: lifecycle Job uses the PHP tmp size limit value
+    template: job-lifecycle.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: scratch-tmp
+            emptyDir:
+              sizeLimit: 20Gi
+
+  - it: post-upgrade Job has a 2h activeDeadlineSeconds (mimetype repair is slow) and backoffLimit 0
+    template: job-post-upgrade.yaml
+    asserts:
+      - equal:
+          path: spec.activeDeadlineSeconds
+          value: 7200
+      - equal:
+          path: spec.backoffLimit
+          value: 0
+
+  - it: post-upgrade Job renders configured resources
+    template: job-post-upgrade.yaml
+    set:
+      jobs.postUpgrade.resources:
+        requests: { cpu: 50m, memory: 256Mi }
+        limits: { memory: 1Gi }
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].resources.requests.memory
+          value: 256Mi
+      - equal:
+          path: spec.template.spec.containers[0].resources.limits.memory
+          value: 1Gi
+
+  - it: apps Job renders configured resources
+    template: job-apps.yaml
+    set:
+      jobs.apps.resources:
+        requests: { cpu: 25m, memory: 128Mi }
+        limits: { memory: 512Mi }
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].resources.requests.cpu
+          value: 25m
+      - equal:
+          path: spec.template.spec.containers[0].resources.limits.memory
+          value: 512Mi
+
+  - it: post-upgrade Job hook-delete-policy recreates the prior hook
+    template: job-post-upgrade.yaml
+    asserts:
+      - equal:
+          path: metadata.annotations["helm.sh/hook-delete-policy"]
+          value: before-hook-creation
+
+  - it: apps Job hook-delete-policy is hook-succeeded only
+    template: job-apps.yaml
+    asserts:
+      - equal:
+          path: metadata.annotations["helm.sh/hook-delete-policy"]
+          value: hook-succeeded
+
+  - it: apps Job auto-enables notify_push and writes base_endpoint when notifyPush replicas are active
+    template: job-apps.yaml
+    set:
+      apps.enable: []
+      notifyPush.replicas: 2
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: "app:enable --no-interaction \"notify_push\""
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'config:app:set --no-interaction notify_push base_endpoint --value="\$\{PUSH_URL\}"'
+      # Default mode is hostname, but with no host set the helper falls back to
+      # the subpath URL so a zero-config render stays valid.
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'PUSH_URL="https://cloud\.example\.com/push"'
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: "notify_push:setup"
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: "curl "
+
+  - it: apps Job advertises the dedicated host as base_endpoint in hostname mode
+    template: job-apps.yaml
+    set:
+      apps.enable: []
+      notifyPush.routing.mode: hostname
+      notifyPush.routing.host: push.example.com
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'PUSH_URL="https://push\.example\.com"'
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'PUSH_URL="https://cloud\.example\.com/push"'
+
+  - it: apps Job uses the subpath URL when notifyPush.routing.mode is subpath
+    template: job-apps.yaml
+    set:
+      apps.enable: []
+      notifyPush.routing.mode: subpath
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'PUSH_URL="https://cloud\.example\.com/push"'
+
+  - it: apps Job omits notify_push setup when notifyPush replicas are zero and notify_push is NOT in apps.enable
+    template: job-apps.yaml
+    set:
+      apps.enable:
+        - firstrunwizard
+      notifyPush.replicas: 0
+    asserts:
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: "config:app:set.*notify_push base_endpoint"
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: "PUSH_URL="
+
+  - it: apps Job enables every app listed in apps.enable
+    template: job-apps.yaml
+    set:
+      apps.enable:
+        - notify_push
+        - firstrunwizard
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: "app:enable --no-interaction \"notify_push\""
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: "app:enable --no-interaction \"firstrunwizard\""
+
+  - it: apps Job writes Collabora app config non-interactively
+    template: job-apps.yaml
+    set:
+      collabora.wopiAllowlist:
+        - 10.0.0.0/8
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'config:app:set --no-interaction richdocuments wopi_allowlist --value="10\.0\.0\.0/8"'
+
+  - it: apps Job auto-enables richdocuments when Collabora is configured
+    template: job-apps.yaml
+    set:
+      apps.enable: []
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'app:enable --no-interaction "richdocuments"'
+
+  - it: apps Job disables every app listed in apps.disable
+    template: job-apps.yaml
+    set:
+      apps.enable:
+        - firstrunwizard
+      apps.disable:
+        - photos
+        - suspicious_login
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: "app:disable \"photos\""
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: "app:disable \"suspicious_login\""
+
+  - it: apps Job omits app:disable when apps.disable is empty
+    template: job-apps.yaml
+    set:
+      apps.enable:
+        - firstrunwizard
+      apps.disable: []
+    asserts:
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: "app:disable"
+
+  - it: apps Job renders when only apps.disable is set
+    template: job-apps.yaml
+    set:
+      apps.enable: []
+      collabora.url: ""
+      apps.disable:
+        - photos
+    asserts:
+      - hasDocuments:
+          count: 1
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'app:disable "photos"'
+
+  - it: apps Job registers every userOidc.providers entry with the correct flags
+    template: job-apps.yaml
+    set:
+      apps.enable:
+        - user_oidc
+      userOidc:
+        providers:
+          - identifier: keycloak
+            clientId: nextcloud
+            clientSecret:
+              secretName: nextcloud-oidc
+              secretKey: kc-secret
+            discoveryUri: https://idp.example.com/realms/main/.well-known/openid-configuration
+            scope: "openid email profile"
+            mappingDisplayName: name
+            mappingEmail: email
+            uniqueUid: true
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'user_oidc:provider "keycloak"'
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: '--clientid="nextcloud"'
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: '--clientsecret="\$OIDC_KEYCLOAK_SECRET"'
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: '--discoveryuri="https://idp.example.com/realms/main/.well-known/openid-configuration"'
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: '--scope="openid email profile"'
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: '--mapping-display-name="name"'
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: '--mapping-email="email"'
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: '--unique-uid=true'
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OIDC_KEYCLOAK_SECRET
+            valueFrom:
+              secretKeyRef:
+                name: nextcloud-oidc
+                key: kc-secret
+
+  - it: apps Job renders and configures OIDC when only userOidc.providers is set
+    template: job-apps.yaml
+    set:
+      apps.enable: []
+      apps.disable: []
+      collabora.url: ""
+      clamav.enabled: false
+      customCommands.commands: []
+      userOidc:
+        disableLocalLogin: true
+        providers:
+          - identifier: authentik
+            clientId: nextcloud
+            clientSecret:
+              secretName: nc-oidc
+              secretKey: client-secret
+            discoveryUri: https://auth.example.com/application/o/nextcloud/.well-known/openid-configuration
+    asserts:
+      - hasDocuments:
+          count: 1
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'app:enable --no-interaction "user_oidc"'
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'user_oidc:provider "authentik"'
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'config:app:set --no-interaction user_oidc allow_multiple_user_backends --value=0'
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OIDC_AUTHENTIK_SECRET
+            valueFrom:
+              secretKeyRef:
+                name: nc-oidc
+                key: client-secret
+
+  - it: apps Job normalises dashed identifiers to underscored env-var names
+    template: job-apps.yaml
+    set:
+      apps.enable:
+        - user_oidc
+      userOidc:
+        providers:
+          - identifier: entra-corp
+            clientId: nc
+            clientSecret:
+              secretName: nc-oidc
+              secretKey: entra
+            discoveryUri: https://login.microsoftonline.com/tid/v2.0/.well-known/openid-configuration
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: '--clientsecret="\$OIDC_ENTRA_CORP_SECRET"'
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OIDC_ENTRA_CORP_SECRET
+            valueFrom:
+              secretKeyRef:
+                name: nc-oidc
+                key: entra
+
+  - it: apps Job omits OIDC content and env vars when userOidc.providers is empty
+    template: job-apps.yaml
+    set:
+      apps.enable:
+        - firstrunwizard
+      userOidc.providers: []
+    asserts:
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'user_oidc:provider'
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OIDC_KEYCLOAK_SECRET
+            valueFrom:
+              secretKeyRef:
+                name: nextcloud-oidc
+                key: kc-secret
+
+  - it: apps Job emits --unique-uid=false when explicitly set to false
+    template: job-apps.yaml
+    set:
+      apps.enable:
+        - user_oidc
+      userOidc:
+        providers:
+          - identifier: kc
+            clientId: nc
+            clientSecret:
+              secretName: oidc
+              secretKey: kc
+            discoveryUri: https://example.com/.well-known/openid-configuration
+            uniqueUid: false
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: '--unique-uid=false'
+
+  - it: apps Job writes allow_multiple_user_backends=0 when disableLocalLogin is true
+    template: job-apps.yaml
+    set:
+      apps.enable:
+        - user_oidc
+      userOidc:
+        disableLocalLogin: true
+        providers:
+          - identifier: keycloak
+            clientId: nextcloud
+            clientSecret:
+              secretName: nextcloud-oidc
+              secretKey: kc-secret
+            discoveryUri: https://idp.example.com/realms/main/.well-known/openid-configuration
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'config:app:set --no-interaction user_oidc allow_multiple_user_backends --value=0'
+
+  - it: apps Job writes allow_multiple_user_backends=1 when disableLocalLogin is false
+    template: job-apps.yaml
+    set:
+      apps.enable:
+        - user_oidc
+      userOidc:
+        disableLocalLogin: false
+        providers:
+          - identifier: keycloak
+            clientId: nextcloud
+            clientSecret:
+              secretName: nextcloud-oidc
+              secretKey: kc-secret
+            discoveryUri: https://idp.example.com/realms/main/.well-known/openid-configuration
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'config:app:set --no-interaction user_oidc allow_multiple_user_backends --value=1'
+
+  - it: apps Job omits allow_multiple_user_backends write when userOidc.providers is empty
+    template: job-apps.yaml
+    set:
+      apps.enable:
+        - firstrunwizard
+      userOidc:
+        disableLocalLogin: true
+        providers: []
+    asserts:
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'allow_multiple_user_backends'
+
+  - it: OIDC userinfo enrichment alone ensures user_oidc is enabled
+    template: job-apps.yaml
+    set:
+      apps.enable: []
+      apps.disable: []
+      collabora.url: ""
+      clamav.enabled: false
+      customCommands.commands: []
+      notifyPush.replicas: 0
+      previews.generator.mode: disabled
+      userOidc:
+        enrichLoginIdTokenWithUserinfo: true
+        providers: []
+    asserts:
+      - hasDocuments:
+          count: 1
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'app:enable --no-interaction "user_oidc"'
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'config:app:set.*enrich_login_id_token_with_userinfo'
+
+  - it: apps Job auto-enables admin_audit when audit logging is enabled
+    template: job-apps.yaml
+    set:
+      apps.enable: []
+      apps.disable: []
+      collabora.url: ""
+      clamav.enabled: false
+      customCommands.commands: []
+      userOidc.providers: []
+      logging.adminAudit.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 1
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'app:enable --no-interaction "admin_audit"'
+
+  - it: apps Job does not duplicate admin_audit activation from apps.enable
+    template: job-apps.yaml
+    set:
+      apps.enable:
+        - admin_audit
+      logging.adminAudit.enabled: true
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'app:enable --no-interaction "admin_audit"'
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'Enabling app: admin_audit\nphp /var/www/html/occ app:enable --no-interaction "admin_audit"\nEnabling app: admin_audit'
+
+  - it: disabling audit config can explicitly disable an already-enabled app
+    template: job-apps.yaml
+    set:
+      apps.enable: []
+      apps.disable:
+        - admin_audit
+      logging.adminAudit.enabled: false
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'app:disable "admin_audit"'
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'app:enable --no-interaction "admin_audit"'
+
+  - it: lifecycle Job runs with readOnlyRootFilesystem true on the main container
+    template: job-lifecycle.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem
+          value: true
+
+  - it: lifecycle Job mounts kube-cache for kubectl discovery cache
+    template: job-lifecycle.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: kube-cache
+            mountPath: /var/www/.kube
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: kube-cache
+            emptyDir:
+              sizeLimit: 16Mi
+
+  - it: postUpgrade Job runs with readOnlyRootFilesystem true
+    template: job-post-upgrade.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem
+          value: true
+
+  - it: apps Job auto-enables files_antivirus when clamav is enabled
+    template: job-apps.yaml
+    set:
+      clamav.enabled: true
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'app:enable --no-interaction "files_antivirus"'
+
+  - it: apps Job configures files_antivirus via occ when clamav is enabled
+    template: job-apps.yaml
+    set:
+      clamav.enabled: true
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'config:app:set --no-interaction files_antivirus av_mode --value="daemon"'
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'config:app:set --no-interaction files_antivirus av_host --value="testrelease-nextcloud-clamav"'
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'config:app:set --no-interaction files_antivirus av_port --value="3310" --type=integer'
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'config:app:set --no-interaction files_antivirus av_stream_max_length --value="17179869184" --type=integer'
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'config:app:set --no-interaction files_antivirus av_infected_action --value="delete"'
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'config:app:set --no-interaction files_antivirus av_block_unreachable --value="true" --type=boolean'
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'config:app:set --no-interaction files_antivirus av_background_scan --value="false" --type=boolean'
+
+  - it: apps Job does not block on ClamAV readiness (av_block_unreachable handles it)
+    template: job-apps.yaml
+    set:
+      clamav.enabled: true
+    asserts:
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: "CLAMAV_TIMEOUT"
+
+  - it: apps Job tracks overridden streamMaxLength
+    template: job-apps.yaml
+    set:
+      clamav.enabled: true
+      clamav.streamMaxLength: 1073741824
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'config:app:set --no-interaction files_antivirus av_stream_max_length --value="1073741824" --type=integer'
+
+  - it: apps Job allows uploads when ClamAV is unreachable if configured
+    template: job-apps.yaml
+    set:
+      clamav.enabled: true
+      clamav.avBlockUnreachable: false
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'config:app:set --no-interaction files_antivirus av_block_unreachable --value="false" --type=boolean'
+
+  - it: apps Job omits ClamAV config when clamav is disabled
+    template: job-apps.yaml
+    set:
+      clamav.enabled: false
+    asserts:
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: "files_antivirus"
+
+  - it: apps Job renders when only clamav is enabled (no apps.enable, no collabora)
+    template: job-apps.yaml
+    set:
+      apps.enable: []
+      collabora.url: ""
+      clamav.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 1
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'config:app:set --no-interaction files_antivirus av_mode'
+
+  - it: lifecycle Job sets serverinfo token when secret is provided
+    set:
+      serverinfo.tokenSecret.secretName: nc-serverinfo
+      serverinfo.tokenSecret.key: token
+    template: job-lifecycle.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVERINFO_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: nc-serverinfo
+                key: token
+
+  - it: lifecycle Job skips serverinfo token when no secret
+    template: job-lifecycle.yaml
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVERINFO_TOKEN
+
+  - it: post-upgrade Job sets serverinfo token when secret is provided
+    set:
+      serverinfo.tokenSecret.secretName: nc-serverinfo
+      serverinfo.tokenSecret.key: token
+    template: job-post-upgrade.yaml
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'occ config:app:set --no-interaction serverinfo token'
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVERINFO_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: nc-serverinfo
+                key: token
+
+  - it: post-upgrade Job skips serverinfo token when no secret
+    template: job-post-upgrade.yaml
+    asserts:
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'serverinfo'
+
+  - it: wait-for-db reads DB connection from per-value secret refs
+    template: job-lifecycle.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.initContainers[0].env
+          content:
+            name: PGPASSWORD
+            valueFrom: { secretKeyRef: { name: nc-db, key: password } }
+      - contains:
+          path: spec.template.spec.initContainers[0].env
+          content:
+            name: PGHOST
+            valueFrom: { secretKeyRef: { name: nc-db, key: host } }
+
+  - it: wait-for-db uses the main Nextcloud image and pull policy
+    template: job-lifecycle.yaml
+    set:
+      image.repository: example.com/nextcloud
+      image.tag: 32.0.10-2
+      image.pullPolicy: Always
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].image
+          value: example.com/nextcloud:32.0.10-2
+      - equal:
+          path: spec.template.spec.initContainers[0].imagePullPolicy
+          value: Always
+
+  - it: wait-for-db runs as the chart Nextcloud UID and GID
+    template: job-lifecycle.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].securityContext.runAsUser
+          value: 33
+      - equal:
+          path: spec.template.spec.initContainers[0].securityContext.runAsGroup
+          value: 33
+
+  - it: wait-for-db omits PostgreSQL TLS env and mount by default
+    template: job-lifecycle.yaml
+    asserts:
+      - notContains:
+          path: spec.template.spec.initContainers[0].env
+          content:
+            name: PGSSLMODE
+      - notContains:
+          path: spec.template.spec.initContainers[0].env
+          content:
+            name: PGSSLROOTCERT
+      - notContains:
+          path: spec.template.spec.initContainers[0].volumeMounts
+          content:
+            name: db-tls-root-ca
+
+  - it: lifecycle Job injects DB env from per-value secret refs and omits admin env
+    template: job-lifecycle.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: NC_DB_HOST, valueFrom: { secretKeyRef: { name: nc-db, key: host } } }
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: NC_DB_PORT, valueFrom: { secretKeyRef: { name: nc-db, key: port } } }
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: NC_DB_NAME, valueFrom: { secretKeyRef: { name: nc-db, key: dbname } } }
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: NC_DB_USER, valueFrom: { secretKeyRef: { name: nc-db, key: username } } }
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: NC_DB_PASSWORD, valueFrom: { secretKeyRef: { name: nc-db, key: password } } }
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: { name: NC_ADMIN_USER, valueFrom: { secretKeyRef: { name: nc-admin, key: username } } }
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: { name: NC_ADMIN_PASSWORD, valueFrom: { secretKeyRef: { name: nc-admin, key: password } } }
+
+  - it: lifecycle Job mounts nc-secrets and has no instance-secret volume
+    template: job-lifecycle.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content: { name: nc-secrets, mountPath: /nc-secrets, readOnly: true }
+      - contains:
+          path: spec.template.spec.volumes
+          any: true
+          content: { name: nc-secrets }
+      - notContains:
+          path: spec.template.spec.volumes
+          content: { name: admin }
+      - notContains:
+          path: spec.template.spec.volumes
+          content: { name: instance-secret }
+
+  - it: lifecycle gets serverinfo token via per-value env when set
+    template: job-lifecycle.yaml
+    set:
+      serverinfo.tokenSecret: { secretName: nc-si, key: token }
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVERINFO_TOKEN
+            valueFrom: { secretKeyRef: { name: nc-si, key: token } }
+
+  - it: post-upgrade serverinfo uses per-value env
+    template: job-post-upgrade.yaml
+    set:
+      serverinfo.tokenSecret: { secretName: nc-si, key: token }
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVERINFO_TOKEN
+            valueFrom: { secretKeyRef: { name: nc-si, key: token } }
+
+  - it: apps Job has no NC_DB env
+    template: job-apps.yaml
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: { name: NC_DB_HOST }
+
+  - it: post-upgrade Job runs maintenance:repair --include-expensive by default
+    template: job-post-upgrade.yaml
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'occ maintenance:repair --include-expensive --no-interaction'
+
+  - it: post-upgrade Job omits maintenance:repair when repairExpensive is false
+    template: job-post-upgrade.yaml
+    set:
+      jobs.postUpgrade.repairExpensive: false
+    asserts:
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'maintenance:repair'
+
+  - it: post-upgrade Job preps a writable config so maintenance:repair can toggle maintenance mode
+    template: job-post-upgrade.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.initContainers
+          content:
+            name: prep-writable-config
+          any: true
+
+  - it: post-upgrade Job mounts the writable config dir, not the read-only config.php
+    template: job-post-upgrade.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: config-writable
+            mountPath: /var/www/html/config
+      - notContains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: config-rendered
+            mountPath: /var/www/html/config/config.php
+            subPath: config.php
+            readOnly: true
+
+  - it: post-upgrade Job has the config-writable emptyDir volume
+    template: job-post-upgrade.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: config-writable
+            emptyDir:
+              sizeLimit: 1Mi
+
+  - it: lifecycle Job mounts chart-owned PHP runtime ini files and custom PHP ini
+    template: job-lifecycle.yaml
+    set:
+      php.customIni:
+        zzz-local.ini: |-
+          max_input_vars = 12000
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: php-ini
+            mountPath: /usr/local/etc/php/conf.d/zz-nextcloud-runtime.ini
+            subPath: zz-nextcloud-runtime.ini
+            readOnly: true
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: php-ini
+            mountPath: /usr/local/etc/php/conf.d/zz-nextcloud-apcu.ini
+            subPath: zz-nextcloud-apcu.ini
+            readOnly: true
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: php-ini
+            mountPath: /usr/local/etc/php/conf.d/zz-nextcloud-opcache.ini
+            subPath: zz-nextcloud-opcache.ini
+            readOnly: true
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: php-ini
+            mountPath: /usr/local/etc/php/conf.d/zzz-local.ini
+            subPath: zzz-local.ini
+            readOnly: true
+      - notContains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: php-ini
+            mountPath: /usr/local/etc/php-fpm.d/www.conf
+            subPath: www.conf
+            readOnly: true
+
+  - it: post-upgrade Job mounts chart-owned PHP runtime ini files and custom PHP ini
+    template: job-post-upgrade.yaml
+    set:
+      php.customIni:
+        zzz-local.ini: |-
+          max_input_vars = 12000
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: php-ini
+            mountPath: /usr/local/etc/php/conf.d/zz-nextcloud-runtime.ini
+            subPath: zz-nextcloud-runtime.ini
+            readOnly: true
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: php-ini
+            mountPath: /usr/local/etc/php/conf.d/zz-nextcloud-apcu.ini
+            subPath: zz-nextcloud-apcu.ini
+            readOnly: true
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: php-ini
+            mountPath: /usr/local/etc/php/conf.d/zz-nextcloud-opcache.ini
+            subPath: zz-nextcloud-opcache.ini
+            readOnly: true
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: php-ini
+            mountPath: /usr/local/etc/php/conf.d/zzz-local.ini
+            subPath: zzz-local.ini
+            readOnly: true
+      - notContains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: php-ini
+            mountPath: /usr/local/etc/php-fpm.d/www.conf
+            subPath: www.conf
+            readOnly: true

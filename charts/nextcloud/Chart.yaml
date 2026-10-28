@@ -1,0 +1,21 @@
+apiVersion: v2
+name: nextcloud
+description: |
+  Nextcloud HA Helm chart for self-hosted Kubernetes with external Postgres
+  (via PgBouncer / CNPG), Redis Sentinel (via TCP VIP), and S3 (MinIO/Ceph)
+  as primary storage. Runtime image must satisfy the published image contract.
+type: application
+version: 0.17.0
+appVersion: "32.0.10"
+home: https://code.jorijn.dev/nextcloud-platform/helm-chart
+sources:
+  - https://code.jorijn.dev/nextcloud-platform/helm-chart
+keywords:
+  - nextcloud
+  - ha
+  - s3
+  - traefik
+  - gateway-api
+maintainers:
+  - name: jorijn
+    email: jorijn@jorijn.com

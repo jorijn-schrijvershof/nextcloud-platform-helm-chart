@@ -1,0 +1,125 @@
+suite: validate-routing
+release:
+  name: testrelease
+  namespace: nextcloud
+templates:
+  - deployment-web.yaml
+  - configmap-config.yaml
+  - configmap-rendered-config.yaml
+  - configmap-nginx.yaml
+  - configmap-php-ini.yaml
+values:
+  - ../ci/values-minimal.yaml
+tests:
+  - it: fails when two routing flavors are enabled
+    template: deployment-web.yaml
+    set:
+      routing.gateway.enabled: true
+      routing.ingress.enabled: true
+    asserts:
+      - failedTemplate:
+          errorMessage: "nextcloud: routing flavors are mutually exclusive, but these are enabled: routing.gateway, routing.ingress"
+
+  - it: renders when no routing flavor is enabled (traffic via other means)
+    template: deployment-web.yaml
+    asserts:
+      - isKind:
+          of: Deployment
+
+  - it: fails when ingress is enabled without trusted proxies
+    template: deployment-web.yaml
+    set:
+      publicHost: cloud.example.test
+      trustedProxies: []
+      routing.ingress.enabled: true
+      notifyPush.routing.mode: subpath
+    asserts:
+      - failedTemplate:
+          errorMessage: "nextcloud: trustedProxies must be set when chart-managed routing is enabled; provide the CIDRs/addresses of proxies allowed to set X-Forwarded-* headers."
+
+  - it: allows routing disabled without trusted proxies
+    template: deployment-web.yaml
+    set:
+      publicHost: cloud.example.test
+      trustedProxies: []
+      routing.ingress.enabled: false
+      routing.gateway.enabled: false
+      routing.ingressRoute.enabled: false
+    asserts:
+      - isKind:
+          of: Deployment
+
+  - it: fails when gateway enabled without a name
+    template: deployment-web.yaml
+    set:
+      trustedProxies:
+        - 10.0.0.0/8
+      routing.gateway.enabled: true
+      routing.gateway.name: ""
+    asserts:
+      - failedTemplate:
+          errorMessage: "nextcloud: routing.gateway.name is required when routing.gateway.enabled is true"
+
+  - it: fails when gateway enabled without a namespace
+    template: deployment-web.yaml
+    set:
+      trustedProxies:
+        - 10.0.0.0/8
+      routing.gateway.enabled: true
+      routing.gateway.namespace: ""
+      notifyPush.routing.mode: subpath
+    asserts:
+      - failedTemplate:
+          errorMessage: "nextcloud: routing.gateway.namespace is required when routing.gateway.enabled is true"
+
+  - it: fails when ingress tls enabled without a secretName
+    template: deployment-web.yaml
+    set:
+      trustedProxies:
+        - 10.0.0.0/8
+      routing.ingress.enabled: true
+      routing.ingress.tls.enabled: true
+      notifyPush.routing.mode: subpath
+    asserts:
+      - failedTemplate:
+          errorMessage: "nextcloud: routing.ingress.tls.secretName is required when routing.ingress.tls.enabled is true (the chart references an existing Secret; it does not provision certs)"
+
+  - it: fails when ingressRoute apiVersion is not a Traefik group
+    template: deployment-web.yaml
+    set:
+      trustedProxies:
+        - 10.0.0.0/8
+      routing.ingressRoute.enabled: true
+      notifyPush.routing.mode: subpath
+      routing.ingressRoute.apiVersion: networking.k8s.io/v1
+    asserts:
+      # The JSON schema pattern (^traefik\.(io|containo\.us)/v1alpha1$) rejects
+      # non-Traefik apiVersions before the template renders, so the error comes
+      # from schema validation rather than _validate.tpl. Both guard the same
+      # invariant; matching the schema message confirms the value is rejected.
+      - failedTemplate:
+          errorPattern: "does not match pattern"
+
+  - it: fails when a flavor is enabled in hostname mode without a host
+    template: deployment-web.yaml
+    set:
+      trustedProxies:
+        - 10.0.0.0/8
+      routing.gateway.enabled: true
+      notifyPush.routing.mode: hostname
+      notifyPush.routing.host: ""
+    asserts:
+      - failedTemplate:
+          errorMessage: "nextcloud: notifyPush.routing.host is required when notifyPush.routing.mode is \"hostname\" and a routing flavor is enabled (or set notifyPush.routing.mode: subpath)"
+
+  - it: renders in hostname mode when a host is provided alongside a flavor
+    template: deployment-web.yaml
+    set:
+      trustedProxies:
+        - 10.0.0.0/8
+      routing.gateway.enabled: true
+      notifyPush.routing.mode: hostname
+      notifyPush.routing.host: push.example.com
+    asserts:
+      - isKind:
+          of: Deployment

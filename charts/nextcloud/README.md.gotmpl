@@ -1,0 +1,260 @@
+{{- /* Regenerate with: helm-docs --chart-search-root=charts */ -}}
+{{ template "chart.header" . }}
+
+![Version](https://img.shields.io/badge/Version-{{ template "chart.version" . }}-informational?style=flat-square) ![Type: {{ template "chart.type" . }}](https://img.shields.io/badge/Type-{{ template "chart.type" . }}-informational?style=flat-square) ![AppVersion: {{ template "chart.appVersion" . }}](https://img.shields.io/badge/AppVersion-{{ template "chart.appVersion" . }}-informational?style=flat-square)
+
+{{ template "chart.description" . }}
+
+This is a highly opinionated, image-contract-driven high-availability chart for
+Nextcloud on Kubernetes. High availability is the primary feature: web,
+notify_push, cron, preview generation, metrics, lifecycle, app-management, and
+post-upgrade work are separate Kubernetes workloads with explicit upgrade
+orchestration.
+
+It is not a generic chart for arbitrary Nextcloud images.
+
+## Why This Chart
+
+Use this chart instead of a general-purpose community chart when you want these
+opinions baked into the release process:
+
+- **High availability first.** Web, notify_push, cron, preview generation,
+  metrics, lifecycle, app-management, and post-upgrade work are separate
+  Kubernetes workloads instead of one large all-purpose pod.
+- **Nextcloud-aware lifecycle.** One lifecycle Job classifies first install,
+  no-op syncs, app-only upgrades, and schema-changing upgrades. Routine changes
+  keep rolling; schema-changing upgrades quiesce only the DB-touching workloads
+  that must stop.
+- **External production dependencies.** PostgreSQL, Redis, object storage,
+  routing, certificates, and Secrets are operator-owned. The chart wires them
+  together without hiding ownership of production dependencies.
+- **S3 primary storage by design.** Object storage is treated as part of the
+  primary data model from the first install, with database, object store, and
+  instance Secret documented as one backup/restore unit.
+- **Contract-driven images.** The chart consumes stable runtime paths from a
+  compliant Nextcloud FPM image. The companion image is a proof of concept; the
+  image-template repo is the production customization path.
+- **Explicit edge trust.** Managed routing supports Gateway API, Ingress, and
+  Traefik IngressRoute, but requires explicit `trustedProxies` instead of
+  trusting broad private ranges by default.
+- **Operational visibility.** Metrics, ServiceMonitor, PrometheusRule,
+  Grafana dashboard, ClamAV, imaginary, preview generation, and notify_push are
+  first-class chart surfaces.
+- **Strict public API.** Values are schema-checked, generated docs are
+  committed, examples must render, and Helm unit tests cover the workload and
+  security contracts.
+
+A general-purpose chart is likely a better fit when you want embedded
+dependencies, local PVC-first storage, arbitrary image compatibility, or a
+minimal single-node Nextcloud install.
+
+## High Availability And Upgrades
+
+The chart keeps routine rollouts boring and makes schema-changing upgrades
+explicit. The lifecycle Job classifies each install/upgrade/sync as first
+install, no-op, app-only, or schema work. Only schema work quiesces
+DB-touching workloads before running `occ upgrade`; ordinary Deployment
+changes stay rolling.
+
+Read the HA and upgrade docs:
+
+- [`docs/upgrades/architecture.md`](docs/upgrades/architecture.md) explains the
+  HA workload model and upgrade orchestrator.
+- [`docs/upgrades/sequencing.md`](docs/upgrades/sequencing.md) describes the
+  no-op, app-only, and schema-migration paths.
+- [`docs/upgrades/runbook.md`](docs/upgrades/runbook.md) is the operator
+  procedure for running and watching upgrades.
+- [`docs/upgrades/migration-detection.md`](docs/upgrades/migration-detection.md)
+  documents how pending migrations are detected.
+- [`docs/upgrades/failure-modes.md`](docs/upgrades/failure-modes.md) covers
+  recovery paths.
+- [`docs/upgrades/gitops.md`](docs/upgrades/gitops.md) covers GitOps-specific
+  behavior.
+- [`docs/preview-generation.md`](docs/preview-generation.md) explains how
+  dedicated preview generation keeps expensive work out of web pods.
+
+## Runtime Image Contract
+
+The public companion image is a proof-of-concept reference for fast testing.
+Production operators should build their own compliant image from the image
+template workflow. See [`docs/image-contract.md`](docs/image-contract.md).
+
+## Trust, TLS, And Private CAs
+
+Trust and TLS behavior is split between the runtime image contract and the
+chart values that wire specific clients:
+
+- [`docs/custom-ca-trust.md`](docs/custom-ca-trust.md) explains the general
+  Nextcloud outbound HTTPS trust model.
+- [`docs/postgresql-tls.md`](docs/postgresql-tls.md) documents why PostgreSQL
+  TLS is out of scope for the chart on Nextcloud 32.
+- [`docs/redis-tls.md`](docs/redis-tls.md) covers Redis TLS peer verification
+  and client scheme normalization.
+- [`docs/s3-collabora-private-ca.md`](docs/s3-collabora-private-ca.md) covers
+  private CA trust for S3 and Collabora.
+- [`docs/ca-rotation.md`](docs/ca-rotation.md) covers CA rotation patterns.
+
+{{ template "chart.homepageLine" . }}
+
+{{ template "chart.maintainersSection" . }}
+
+{{ template "chart.sourcesSection" . }}
+
+## Runtime Contracts
+
+### Object Storage
+
+S3 is primary object storage, not optional secondary storage. Configure it from
+the first install. Use one exclusive bucket for one Nextcloud instance; object
+names are opaque Nextcloud implementation details. Treat the database, object
+store, and instance Secret (`instanceid`, `passwordsalt`, `secret`) as one
+backup/restore unit. Enabling `objectStore.*` is not a local-to-S3 migration
+path for existing local files.
+
+### Reverse Proxy Trust
+
+TLS terminates upstream and the pod sees plaintext HTTP. The chart does not set
+`overwriteprotocol` by default; Nextcloud derives the public scheme from
+trusted `X-Forwarded-*` headers. When chart-managed routing is enabled,
+`trustedProxies` is required and must name the ingress controller, gateway,
+tunnel, or service-mesh addresses that are allowed to set forwarded headers.
+The chart does not trust a broad private CIDR by default.
+
+### Metrics
+
+For the 1.0 roadmap, metrics use the NC32 serverinfo exporter path:
+configure `serverinfo.tokenSecret` and enable `metrics.enabled` when the chart
+should deploy the exporter. Native NC33 OpenMetrics support is future work.
+
+## Email (SMTP)
+
+Outbound email is opt-in via the `mail` block (`mail.enabled: true`). Credentials
+are secret-only — reference an existing Secret via `mail.secretKeys.{name,password}`;
+the chart never generates a Secret. Configure both for an authenticated relay, or
+neither for an unauthenticated in-cluster relay.
+
+Under `config_is_read_only` the admin **Settings → Basic settings → Email server**
+form is read-only (expected). The **Send test email** button still works and is the
+recommended way to validate the relay (set the admin's personal email first).
+
+| Provider | host | port | secure | auth |
+|---|---|---|---|---|
+| AWS SES | `email-smtp.<region>.amazonaws.com` | 587 | `""` | yes (IAM SMTP creds) |
+| SendGrid | `smtp.sendgrid.net` | 587 | `""` | yes (username literal `apikey`) |
+| Mailgun | `smtp.mailgun.org` (**not** `.com` — cert CN) | 587 | `""` | yes |
+| Implicit-TLS SaaS | (provider) | 465 | `"ssl"` | yes |
+| In-cluster relay | `relay.svc.cluster.local` | 25 | `""` | no (omit secretKeys) |
+| Self-signed relay | `relay.internal` | 587 | `""` | optional + `tls.verifyPeer: false` |
+
+`tls.verifyPeer: false` is a trusted-network-only escape hatch — it voids transport
+authentication (MITM exposure). For advanced TLS (custom `peer_name`/`cafile`), use
+the raw `mail.streamOptions` passthrough, which overrides `tls.verifyPeer`.
+
+## Routing And trustedProxies
+
+The chart exposes the `web` and `notify-push` Services through one of three
+mutually-exclusive flavors (or none — set all to `enabled: false` if traffic
+reaches the Services another way, e.g. a Cloudflare Tunnel). Enable at most one:
+
+| Flavor | `routing.*.enabled` | Resource | TLS reference |
+|---|---|---|---|
+| Gateway API | `routing.gateway` | `HTTPRoute` | Gateway listener (operator-owned) |
+| Classic Ingress | `routing.ingress` | `Ingress` | `routing.ingress.tls.secretName` |
+| Traefik | `routing.ingressRoute` | `IngressRoute` + `Middleware` | `routing.ingressRoute.tls.secretName` |
+
+Nextcloud config is identical across flavors: TLS terminates upstream and the
+pod sees plaintext HTTP. The chart does not set `overwriteprotocol` by default;
+Nextcloud derives the scheme from forwarded headers sent by explicitly trusted
+proxies. When chart-managed routing is enabled, `trustedProxies` is required.
+The chart does not default to a broad private CIDR because proxy trust is
+cluster-specific. Set it to the ingress controller, gateway, tunnel, or
+service-mesh addresses that are allowed to set `X-Forwarded-*` headers.
+`overwrite.cli.url` is derived from `publicHost`. The chart ships no
+controller-specific annotation defaults.
+
+### notify_push
+
+`notifyPush.routing.mode` defaults to `hostname` (a dedicated host such as
+`push.example.com`): a plain `/` route with no prefix rewrite, identical across
+all flavors. Set `notifyPush.routing.host`. The alternative, `subpath`, serves
+notify_push at `<publicHost>/push` and strips the prefix per-flavor — on classic
+Ingress this is **nginx-only** and you must supply the rewrite annotation via
+`routing.ingress.annotations` yourself.
+
+### Per-controller operational settings
+
+These edge-proxy defaults differ by controller and affect Nextcloud; set them on
+your controller (not in this chart):
+
+| Concern | nginx Ingress | Traefik | Gateway API |
+|---|---|---|---|
+| Upload body size | `proxy-body-size: "0"` (default 1m → 413) | unlimited by default | unlimited by default |
+| WebSocket / upload-assembly read timeout | `proxy-read-timeout: "3600"` (default 60s) | generous default | route timeout if exposed |
+| Proxy buffer size (large WebDAV PROPFIND) | tune `proxy-buffer-size` | default ok | default ok |
+
+`routing.ingressRoute` requires Traefik's CRDs to be installed in the cluster.
+Existing Traefik middleware can be attached to the primary Nextcloud web route
+with `routing.ingressRoute.middlewares`. References use Traefik's native shape;
+`namespace` is optional and only works when Traefik allows cross-namespace CRD
+references. The chart does not create these middleware resources, and it does
+not copy them onto the notify_push route. Use mapping entries as shown below;
+bare middleware-name strings are intentionally rejected by the values schema:
+
+```yaml
+routing:
+  ingressRoute:
+    middlewares:
+      - name: nextcloud-headers
+      - name: shared-rate-limit
+        namespace: traefik-system
+```
+
+## Preview Generation
+
+Preview scheduling and rendering are documented in
+[`docs/preview-generation.md`](docs/preview-generation.md). In short,
+`previews.generator.*` decides when preview work runs, while `imaginary.*` is
+only the optional rendering backend.
+
+## Additional Nextcloud System Config
+
+Use `nextcloudConfig.extra` for non-secret Nextcloud `$CONFIG` options that do
+not have a first-class chart value:
+
+```yaml
+nextcloudConfig:
+  extra:
+    allow_local_remote_servers: true
+    user_oidc:
+      some_future_option: false
+```
+
+Values must be JSON-compatible booleans, strings, numbers, lists, or nested
+maps. The chart serializes them as JSON and decodes them in a chart-owned
+`zz-extra.config.php`; raw PHP is never evaluated. Everything in this block is
+visible in a ConfigMap, so never put passwords, tokens, credentials, or other
+secrets here. The serialized JSON is limited to 65536 bytes. Prefer first-class
+values when available: the chart rejects paths it already owns, including
+database, Redis, object-store, instance, mail, read-only-config, routing,
+logging, preview, and other runtime settings.
+
+Each top-level key supplied by `extra` replaces that key from an earlier
+Nextcloud config file. Nested chart-owned subpaths that are explicitly allowed
+to coexist (`user_oidc` and `log.condition`) are carried into the final file by
+the chart.
+
+> [!WARNING]
+> `allow_local_remote_servers: true` allows Nextcloud to connect to local and
+> private addresses. Only enable it for a deliberate integration, and restrict
+> pod egress (for example with NetworkPolicy and an egress proxy) to limit SSRF
+> impact.
+
+## Examples
+
+Public, non-secret overlays live in [`../../examples`](../../examples). Merge
+them with `charts/nextcloud/ci/values-minimal.yaml` or with your own Secret
+references before rendering.
+
+{{ template "chart.valuesSection" . }}
+
+{{ template "helm-docs.versionFooter" . }}

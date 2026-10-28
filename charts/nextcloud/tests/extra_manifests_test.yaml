@@ -1,0 +1,92 @@
+suite: extra-manifests
+release:
+  name: testrelease
+  namespace: nextcloud
+values:
+  - ../ci/values-minimal.yaml
+tests:
+  - it: renders nothing when extraManifests is empty
+    template: extra-manifests.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders each entry and interpolates the root context via tpl
+    template: extra-manifests.yaml
+    set:
+      extraManifests:
+        - |
+          apiVersion: traefik.io/v1alpha1
+          kind: Middleware
+          metadata:
+            name: {{ include "nextcloud.componentName" (dict "Root" . "Component" "extra") }}
+          spec:
+            stripPrefix:
+              prefixes: [/custom]
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: Middleware
+      - equal:
+          path: metadata.name
+          value: testrelease-nextcloud-extra
+      - equal:
+          path: spec.stripPrefix.prefixes[0]
+          value: /custom
+
+  - it: renders multiple entries as separate documents
+    template: extra-manifests.yaml
+    set:
+      extraManifests:
+        - |
+          apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: one
+            namespace: {{ .Release.Namespace }}
+        - |
+          apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: two
+    asserts:
+      - hasDocuments:
+          count: 2
+      - equal:
+          path: metadata.namespace
+          value: nextcloud
+        documentIndex: 0
+
+  - it: can bind custom upgrade RBAC to the chart-owned upgrade ServiceAccount
+    template: extra-manifests.yaml
+    set:
+      extraManifests:
+        - |
+          apiVersion: rbac.authorization.k8s.io/v1
+          kind: RoleBinding
+          metadata:
+            name: custom-upgrade-rbac
+            namespace: {{ .Release.Namespace }}
+          subjects:
+            - kind: ServiceAccount
+              name: {{ include "nextcloud.fullname" . }}-upgrade
+              namespace: {{ .Release.Namespace }}
+          roleRef:
+            kind: Role
+            name: custom-upgrade-rbac
+            apiGroup: rbac.authorization.k8s.io
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: RoleBinding
+      - equal:
+          path: metadata.namespace
+          value: nextcloud
+      - equal:
+          path: subjects[0].name
+          value: testrelease-nextcloud-upgrade
+      - equal:
+          path: roleRef.name
+          value: custom-upgrade-rbac

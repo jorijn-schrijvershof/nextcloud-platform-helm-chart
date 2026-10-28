@@ -1,0 +1,24 @@
+{{- $components := list
+  (dict "name" "web"          "values" .Values.web.podDisruptionBudget        "enabled" true)
+  (dict "name" "notify-push"  "values" .Values.notifyPush.podDisruptionBudget "enabled" true)
+  (dict "name" "imaginary"    "values" .Values.imaginary.podDisruptionBudget  "enabled" .Values.imaginary.enabled)
+  (dict "name" "clamav"       "values" .Values.clamav.podDisruptionBudget     "enabled" .Values.clamav.enabled)
+  (dict "name" "metrics"      "values" .Values.metrics.podDisruptionBudget    "enabled" (and .Values.metrics.enabled (hasKey .Values.metrics.podDisruptionBudget "maxUnavailable")))
+-}}
+{{- range $c := $components }}
+{{- if $c.enabled }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "nextcloud.componentName" (dict "Root" $ "Component" $c.name) }}
+  labels:
+    {{- include "nextcloud.commonLabels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ $c.name }}
+spec:
+  maxUnavailable: {{ $c.values.maxUnavailable }}
+  selector:
+    matchLabels:
+      {{- include "nextcloud.selectorLabels" (dict "Root" $ "Component" $c.name) | nindent 6 }}
+{{- end }}
+{{- end }}

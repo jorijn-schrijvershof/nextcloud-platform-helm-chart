@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "nextcloud.componentName" (dict "Root" . "Component" "notify-push") }}
+  labels:
+    {{- include "nextcloud.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/component: notify-push
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 7867
+      targetPort: http
+      protocol: TCP
+  selector:
+    {{- include "nextcloud.selectorLabels" (dict "Root" . "Component" "notify-push") | nindent 4 }}

@@ -1,0 +1,18 @@
+{{- if .Values.imaginary.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "nextcloud.componentName" (dict "Root" . "Component" "imaginary") }}
+  labels:
+    {{- include "nextcloud.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/component: imaginary
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 9000
+      targetPort: http
+      protocol: TCP
+  selector:
+    {{- include "nextcloud.selectorLabels" (dict "Root" . "Component" "imaginary") | nindent 4 }}
+{{- end }}

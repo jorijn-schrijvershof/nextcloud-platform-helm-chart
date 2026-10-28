@@ -1,0 +1,272 @@
+suite: notify-push deployment (env-only contract)
+templates:
+  - deployment-notify-push.yaml
+release:
+  name: testrelease
+  namespace: nextcloud
+values:
+  - ../ci/values-minimal.yaml
+chart:
+  appVersion: "32.0.0"
+  version: "0.1.0"
+tests:
+  - it: composes DATABASE_URL from URL-encoded NC_DB_* env in the command wrapper
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'export DATABASE_URL="postgres://\$\{NC_DB_USER_ENC\}:\$\{NC_DB_PASSWORD_ENC\}@\$\{NC_DB_HOST\}:\$\{NC_DB_PORT\}/\$\{NC_DB_NAME\}"'
+
+  - it: composes REDIS_URL from URL-encoded NC_REDIS_* env in the command wrapper
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'export REDIS_URL="redis://:\$\{NC_REDIS_PASSWORD_ENC\}@\$\{NC_REDIS_HOST_NORMALIZED\}:\$\{NC_REDIS_PORT\}"'
+
+  - it: strips Redis URL schemes before composing REDIS_URL
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'NC_REDIS_HOST_NORMALIZED="\$\{NC_REDIS_HOST\}"'
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'redis://\*\) NC_REDIS_HOST_NORMALIZED="\$\{NC_REDIS_HOST_NORMALIZED#redis://\}" ;;'
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'rediss://\*\) NC_REDIS_HOST_NORMALIZED="\$\{NC_REDIS_HOST_NORMALIZED#rediss://\}" ;;'
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'tls://\*\) NC_REDIS_HOST_NORMALIZED="\$\{NC_REDIS_HOST_NORMALIZED#tls://\}" ;;'
+
+  - it: switches REDIS_URL to rediss and exports REDIS_TLS_CA when Redis TLS is enabled
+    set:
+      redis.tls.enabled: true
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'export REDIS_URL="rediss://:\$\{NC_REDIS_PASSWORD_ENC\}@\$\{NC_REDIS_HOST_NORMALIZED\}:\$\{NC_REDIS_PORT\}"'
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'export REDIS_TLS_CA=/etc/ssl/certs/ca-certificates\.crt'
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'export REDIS_URL="rediss://.*@tls://'
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'export REDIS_URL="rediss://.*@rediss://'
+
+  - it: URL-encodes notify_push DB and Redis credentials before building URLs
+    template: deployment-notify-push.yaml
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'rawurlencode'
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'NC_DB_USER_ENC=\$\(urlencode "\$\{NC_DB_USER\}"\)'
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'NC_DB_PASSWORD_ENC=\$\(urlencode "\$\{NC_DB_PASSWORD\}"\)'
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'NC_REDIS_PASSWORD_ENC=\$\(urlencode "\$\{NC_REDIS_PASSWORD\}"\)'
+
+  - it: execs the stable notify_push launcher with no positional config-file argument
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'exec /usr/local/bin/nc-notify-push(\s|$)'
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'bin/x86_64/notify_push'
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: '/var/www/html/config/config\.php'
+
+  - it: uses /bin/sh -c as the container command
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].command
+          value:
+            - /bin/sh
+            - -c
+
+  - it: pod has no initContainers (env-only contract)
+    asserts:
+      - isNull:
+          path: spec.template.spec.initContainers
+
+  - it: pod has no volumes (env-only contract)
+    asserts:
+      - isNull:
+          path: spec.template.spec.volumes
+
+  - it: container has no volumeMounts (env-only contract)
+    asserts:
+      - isNull:
+          path: spec.template.spec.containers[0].volumeMounts
+
+  - it: does not render PostgreSQL TLS query or libpq env for notify_push
+    asserts:
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'DB_TLS_QUERY|sslrootcert|PGSSLROOTCERT|PGSSLMODE'
+
+  - it: resources include small memory and ephemeral-storage bounds
+    template: deployment-notify-push.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].resources.requests.memory
+          value: 64Mi
+      - equal:
+          path: spec.template.spec.containers[0].resources.limits.memory
+          value: 256Mi
+      - equal:
+          path: spec.template.spec.containers[0].resources.requests["ephemeral-storage"]
+          value: 64Mi
+      - equal:
+          path: spec.template.spec.containers[0].resources.limits["ephemeral-storage"]
+          value: 256Mi
+
+  - it: uses database.secretKeys by default
+    template: deployment-notify-push.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NC_DB_HOST
+            valueFrom: { secretKeyRef: { name: nc-db, key: host } }
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NC_REDIS_PASSWORD
+            valueFrom: { secretKeyRef: { name: nc-redis, key: password } }
+
+  - it: notifyPushSecretKeys.host overrides only host, other keys fall back
+    template: deployment-notify-push.yaml
+    set:
+      database.notifyPushSecretKeys:
+        host: { secretName: nc-db-direct, key: host }
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NC_DB_HOST
+            valueFrom: { secretKeyRef: { name: nc-db-direct, key: host } }
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NC_DB_PASSWORD
+            valueFrom: { secretKeyRef: { name: nc-db, key: password } }
+
+  - it: NEXTCLOUD_URL points at the in-cluster web Service
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NEXTCLOUD_URL
+            value: http://testrelease-nextcloud-web.nextcloud.svc.cluster.local
+
+  - it: PORT is 7867 (notify_push default)
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PORT
+            value: "7867"
+
+  - it: env list contains all NC_DB_* refs needed by the wrapper
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NC_DB_HOST
+          any: true
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NC_DB_PORT
+          any: true
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NC_DB_NAME
+          any: true
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NC_DB_USER
+          any: true
+
+  - it: env list contains all NC_REDIS_* refs needed by the wrapper
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NC_REDIS_HOST
+          any: true
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NC_REDIS_PORT
+          any: true
+
+  - it: honors database.secretKeys overrides (CNPG compatibility — dbname instead of name)
+    set:
+      database.secretKeys.name: { secretName: nc-db, key: dbname }
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NC_DB_NAME
+            valueFrom:
+              secretKeyRef:
+                name: nc-db
+                key: dbname
+      # Other keys are unchanged from default.
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NC_DB_HOST
+            valueFrom:
+              secretKeyRef:
+                name: nc-db
+                key: host
+
+  - it: notifyPushSecretKeys.host overrides all NC_DB_* when set (PgBouncer bypass)
+    set:
+      database.notifyPushSecretKeys:
+        host: { secretName: direct-secret, key: host }
+        port: { secretName: direct-secret, key: port }
+        name: { secretName: direct-secret, key: dbname }
+        user: { secretName: direct-secret, key: username }
+        password: { secretName: direct-secret, key: password }
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NC_DB_HOST
+            valueFrom:
+              secretKeyRef:
+                name: direct-secret
+                key: host
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NC_DB_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: direct-secret
+                key: password
+      # NC_REDIS_* must NOT pick up the override — it's DB-only.
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NC_REDIS_PASSWORD
+          any: true
+
+  - it: notify-push runs with readOnlyRootFilesystem true
+    template: deployment-notify-push.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem
+          value: true

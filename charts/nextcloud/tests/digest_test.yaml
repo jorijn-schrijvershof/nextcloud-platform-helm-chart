@@ -1,0 +1,161 @@
+suite: image.digest precedence and mutual exclusion
+release:
+  name: testrelease
+  namespace: nextcloud
+values:
+  - ../ci/values-minimal.yaml
+tests:
+  - it: digest is used when tag is empty
+    set:
+      image.tag: ""
+      image.digest: sha256:abc123def4567890abc123def4567890abc123def4567890abc123def4567890
+    template: deployment-web.yaml
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].image
+          pattern: '@sha256:abc123def4567890'
+
+  - it: tag is used when digest is empty
+    set:
+      image.tag: "32.0.10-1"
+      image.digest: ""
+    template: deployment-web.yaml
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].image
+          pattern: ':32\.0\.10-1$'
+
+  - it: setting both tag and digest fails fast
+    set:
+      image.tag: "32.0.10-1"
+      image.digest: sha256:abc123def4567890abc123def4567890abc123def4567890abc123def4567890
+    template: deployment-web.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: "nextcloud: image.tag and image.digest are mutually exclusive; set one, not both"
+
+  - it: setting neither tag nor digest fails fast
+    set:
+      image.tag: ""
+      image.digest: ""
+    template: deployment-web.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: "nextcloud: set image.tag OR image.digest (no implicit latest)"
+
+  # -- nginx sidecar image digest --
+
+  - it: nginx uses digest when set
+    set:
+      web.nginx.image.tag: ""
+      web.nginx.image.digest: sha256:cafe0123456789abcdef0123456789abcdef0123456789abcdef0123456789ab
+    template: deployment-web.yaml
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[1].image
+          pattern: '@sha256:cafe0123456789'
+
+  - it: nginx uses tag when digest is empty
+    set:
+      web.nginx.image.tag: "1.31.1-alpine"
+      web.nginx.image.digest: ""
+    template: deployment-web.yaml
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[1].image
+          pattern: ':1\.31\.1-alpine$'
+
+  - it: setting both nginx tag and digest fails fast
+    set:
+      web.nginx.image.tag: "1.31.1-alpine"
+      web.nginx.image.digest: sha256:cafe0123456789abcdef0123456789abcdef0123456789abcdef0123456789ab
+    template: deployment-web.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: "nextcloud: web.nginx.image.tag and web.nginx.image.digest are mutually exclusive; set one, not both"
+
+  - it: setting neither nginx tag nor digest fails fast
+    set:
+      web.nginx.image.tag: ""
+      web.nginx.image.digest: ""
+    template: deployment-web.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: "nextcloud: set web.nginx.image.tag OR web.nginx.image.digest (no implicit latest)"
+
+  # -- metrics exporter image digest --
+
+  - it: metrics uses digest when set
+    set:
+      metrics.enabled: true
+      # per-value shape: {secretName, key}
+      serverinfo.tokenSecret.secretName: nc-serverinfo
+      serverinfo.tokenSecret.key: token
+      metrics.image.tag: ""
+      metrics.image.digest: sha256:feed0123456789abcdef0123456789abcdef0123456789abcdef0123456789ab
+    template: deployment-metrics.yaml
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].image
+          pattern: '@sha256:feed0123456789'
+
+  - it: metrics uses tag when digest is empty
+    set:
+      metrics.enabled: true
+      serverinfo.tokenSecret.secretName: nc-serverinfo
+      serverinfo.tokenSecret.key: token
+      metrics.image.tag: "0.9.1"
+      metrics.image.digest: ""
+    template: deployment-metrics.yaml
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].image
+          pattern: ':0\.9\.1$'
+
+  - it: setting both metrics tag and digest fails fast
+    set:
+      metrics.enabled: true
+      serverinfo.tokenSecret.secretName: nc-serverinfo
+      serverinfo.tokenSecret.key: token
+      metrics.image.tag: "0.9.1"
+      metrics.image.digest: sha256:feed0123456789abcdef0123456789abcdef0123456789abcdef0123456789ab
+    template: deployment-metrics.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: "nextcloud: metrics.image.tag and metrics.image.digest are mutually exclusive; set one, not both"
+
+  - it: setting neither metrics tag nor digest fails fast
+    set:
+      metrics.enabled: true
+      serverinfo.tokenSecret.secretName: nc-serverinfo
+      serverinfo.tokenSecret.key: token
+      metrics.image.tag: ""
+      metrics.image.digest: ""
+    template: deployment-metrics.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: "nextcloud: set metrics.image.tag OR metrics.image.digest (no implicit latest)"
+
+  # -- imaginary image digest --
+
+  - it: imaginary uses digest when set
+    set:
+      imaginary.enabled: true
+      imaginary.image.repository: example.com/imaginary
+      imaginary.image.tag: ""
+      imaginary.image.digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    template: deployment-imaginary.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: example.com/imaginary@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+  - it: setting both imaginary tag and digest fails fast
+    set:
+      imaginary.enabled: true
+      imaginary.image.tag: "20260527_140826"
+      imaginary.image.digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    template: deployment-web.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: "nextcloud: imaginary.image.tag and imaginary.image.digest are mutually exclusive; set one, not both"

@@ -1,0 +1,108 @@
+{{- $component := "post-upgrade" -}}
+{{- $w := include "nextcloud.mergeWorkload" (dict "Root" . "Component" $component) | fromYaml -}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "nextcloud.fullname" . }}-post-upgrade-{{ .Release.Revision }}
+  labels:
+    {{- include "nextcloud.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/component: {{ $component }}
+  annotations:
+    {{- if .Values.gitops.argocd.enabled }}
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/sync-wave: "-4"
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    {{- else }}
+    "helm.sh/hook": post-upgrade
+    "helm.sh/hook-weight": "20"
+    "helm.sh/hook-delete-policy": before-hook-creation
+    {{- end }}
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: {{ .Values.jobs.postUpgrade.activeDeadlineSeconds }}
+  template:
+    metadata:
+      labels:
+        {{- include "nextcloud.selectorLabels" (dict "Root" . "Component" $component) | nindent 8 }}
+        {{- with $w.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with $w.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      restartPolicy: Never
+      {{- include "nextcloud.podSpec" (dict "Root" . "Component" $component) | nindent 6 }}
+      initContainers:
+        {{- include "nextcloud.renderConfigInitContainer" . | nindent 8 }}
+        {{- /* `maintenance:repair` brackets its run with setSystemValue('maintenance',…),
+               which throws under the rendered config's config_is_read_only=true. The
+               db:add-missing-* trio is pure DB DDL and needs no config write, but the
+               repair step does — so we copy config into a writable emptyDir and strip
+               the read-only flag, exactly like the lifecycle Job. The toggle
+               lands in this throwaway copy; the mimetype migration itself persists to
+               the database, where the read-only web pods read it. */}}
+        {{- include "nextcloud.prepWritableConfigInitContainer" (dict "Root" . "MarkInstalledFalse" false) | nindent 8 }}
+        {{- with include "nextcloud.extraInitContainers" (dict "Root" . "Component" $component) }}
+        {{- . | nindent 8 }}
+        {{- end }}
+      containers:
+        - name: indices
+          image: {{ include "nextcloud.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- include "nextcloud.containerCommon" (dict "Root" . "Component" $component) | nindent 10 }}
+          command: ["sh","-c"]
+          args:
+            - |
+              set -eu
+              php /var/www/html/occ db:add-missing-indices --no-interaction
+              php /var/www/html/occ db:add-missing-columns --no-interaction
+              php /var/www/html/occ db:add-missing-primary-keys --no-interaction
+              echo "Indices + columns + primary keys added."
+              {{- if .Values.jobs.postUpgrade.repairExpensive }}
+              php /var/www/html/occ maintenance:repair --include-expensive --no-interaction
+              echo "Expensive repair (mimetype migration) complete."
+              {{- end }}
+              {{- if .Values.serverinfo.tokenSecret.secretName }}
+              php /var/www/html/occ config:app:set --no-interaction serverinfo token \
+                --value "${SERVERINFO_TOKEN}"
+              echo "Serverinfo token configured."
+              {{- end }}
+          {{- if or .Values.serverinfo.tokenSecret.secretName (include "nextcloud.extraEnv" (dict "Root" . "Component" $component)) }}
+          env:
+            {{- if .Values.serverinfo.tokenSecret.secretName }}
+            - name: SERVERINFO_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.serverinfo.tokenSecret.secretName }}
+                  key: {{ .Values.serverinfo.tokenSecret.key }}
+            {{- end }}
+            {{- with include "nextcloud.extraEnv" (dict "Root" . "Component" $component) }}
+            {{- . | nindent 12 }}
+            {{- end }}
+          {{- end }}
+          resources:
+            {{- toYaml $w.resources | nindent 12 }}
+          volumeMounts:
+            - { name: config-writable, mountPath: /var/www/html/config }
+            {{- include "nextcloud.phpIniVolumeMounts" . | nindent 12 }}
+            {{- include "nextcloud.secretVolumeMount" . | nindent 12 }}
+            {{- include "nextcloud.scratchVolumeMounts" . | nindent 12 }}
+            {{- with include "nextcloud.extraVolumeMounts" (dict "Root" . "Component" $component) }}
+            {{- . | nindent 12 }}
+            {{- end }}
+        {{- with include "nextcloud.extraContainers" (dict "Root" . "Component" $component) }}
+        {{- . | nindent 8 }}
+        {{- end }}
+      volumes:
+        {{- include "nextcloud.configVolumes" . | nindent 8 }}
+        # Writable copy of the config dir produced by prep-writable-config above,
+        # so maintenance:repair can toggle maintenance mode without tripping
+        # config_is_read_only. Discarded with the pod.
+        - name: config-writable
+          emptyDir:
+            sizeLimit: 1Mi
+        {{- with include "nextcloud.extraVolumes" (dict "Root" . "Component" $component) }}
+        {{- . | nindent 8 }}
+        {{- end }}

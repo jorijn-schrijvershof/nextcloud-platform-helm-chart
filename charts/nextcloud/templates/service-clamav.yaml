@@ -1,0 +1,22 @@
+{{- if .Values.clamav.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "nextcloud.componentName" (dict "Root" . "Component" "clamav") }}
+  labels:
+    {{- include "nextcloud.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/component: clamav
+  {{- with include "nextcloud.commonAnnotations" . }}
+  annotations:
+    {{- . | nindent 4 }}
+  {{- end }}
+spec:
+  type: ClusterIP
+  ports:
+    - name: clamd
+      port: 3310
+      targetPort: clamd
+      protocol: TCP
+  selector:
+    {{- include "nextcloud.selectorLabels" (dict "Root" . "Component" "clamav") | nindent 4 }}
+{{- end }}

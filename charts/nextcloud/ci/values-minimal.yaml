@@ -1,0 +1,46 @@
+image:
+  repository: code.jorijn.dev/nextcloud-platform/image-template
+  tag: "32.0.10-1"
+
+publicHost: cloud.example.com
+
+adminUser:
+  secretKeys:
+    username: { secretName: nc-admin, key: username }
+    password: { secretName: nc-admin, key: password }
+instance:
+  secretKeys:
+    instanceid:   { secretName: nc-instance, key: instanceid }
+    passwordsalt: { secretName: nc-instance, key: passwordsalt }
+    secret:       { secretName: nc-instance, key: secret }
+database:
+  secretKeys:
+    host:     { secretName: nc-db, key: host }
+    port:     { secretName: nc-db, key: port }
+    name:     { secretName: nc-db, key: dbname }
+    user:     { secretName: nc-db, key: username }
+    password: { secretName: nc-db, key: password }
+redis:
+  secretKeys:
+    host:     { secretName: nc-redis, key: host }
+    port:     { secretName: nc-redis, key: port }
+    password: { secretName: nc-redis, key: password }
+objectStore:
+  secretKeys:
+    endpoint: { secretName: nc-s3, key: endpoint }
+    bucket:   { secretName: nc-s3, key: bucket }
+    region:   { secretName: nc-s3, key: region }
+    key:      { secretName: nc-s3, key: key }
+    secret:   { secretName: nc-s3, key: secret }
+
+routing:
+  gateway:
+    name: traefik-gw
+    namespace: traefik
+    sectionName: websecure
+
+trustedProxies:
+  - "10.0.0.0/8"
+
+imaginary:
+  enabled: true

@@ -1,0 +1,79 @@
+suite: validate-apps
+release:
+  name: testrelease
+  namespace: nextcloud
+templates:
+  - deployment-web.yaml
+  - configmap-config.yaml
+  - configmap-rendered-config.yaml
+  - configmap-nginx.yaml
+  - configmap-php-ini.yaml
+values:
+  - ../ci/values-minimal.yaml
+tests:
+  - it: fails when ClamAV requires files_antivirus but the app is disabled
+    template: deployment-web.yaml
+    set:
+      clamav.enabled: true
+      apps.disable:
+        - files_antivirus
+    asserts:
+      - failedTemplate:
+          errorMessage: "nextcloud: clamav.enabled requires files_antivirus, but files_antivirus is listed in apps.disable"
+
+  - it: fails when OIDC providers require user_oidc but the app is disabled
+    template: deployment-web.yaml
+    set:
+      userOidc:
+        providers:
+          - identifier: keycloak
+            clientId: nextcloud
+            clientSecret:
+              secretName: nc-oidc
+              secretKey: client-secret
+            discoveryUri: https://idp.example.com/.well-known/openid-configuration
+      apps.disable:
+        - user_oidc
+    asserts:
+      - failedTemplate:
+          errorMessage: "nextcloud: userOidc.providers requires user_oidc, but user_oidc is listed in apps.disable"
+
+  - it: fails when OIDC userinfo enrichment requires user_oidc but the app is disabled
+    template: deployment-web.yaml
+    set:
+      userOidc.enrichLoginIdTokenWithUserinfo: true
+      apps.disable:
+        - user_oidc
+    asserts:
+      - failedTemplate:
+          errorMessage: "nextcloud: userOidc.enrichLoginIdTokenWithUserinfo requires user_oidc, but user_oidc is listed in apps.disable"
+
+  - it: fails when admin audit logging requires admin_audit but the app is disabled
+    template: deployment-web.yaml
+    set:
+      logging.adminAudit.enabled: true
+      apps.disable:
+        - admin_audit
+    asserts:
+      - failedTemplate:
+          errorMessage: "nextcloud: logging.adminAudit.enabled requires admin_audit, but admin_audit is listed in apps.disable"
+
+  - it: fails when Collabora requires richdocuments but the app is disabled
+    template: deployment-web.yaml
+    set:
+      collabora.url: https://office.example.com
+      apps.disable:
+        - richdocuments
+    asserts:
+      - failedTemplate:
+          errorMessage: "nextcloud: collabora.url requires richdocuments, but richdocuments is listed in apps.disable"
+
+  - it: fails when notifyPush replicas require notify_push but the app is disabled
+    template: deployment-web.yaml
+    set:
+      notifyPush.replicas: 2
+      apps.disable:
+        - notify_push
+    asserts:
+      - failedTemplate:
+          errorMessage: "nextcloud: notifyPush.replicas requires notify_push, but notify_push is listed in apps.disable"

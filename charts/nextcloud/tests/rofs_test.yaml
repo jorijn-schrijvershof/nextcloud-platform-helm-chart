@@ -1,0 +1,130 @@
+suite: readOnlyRootFilesystem coverage per workload + required writable mounts
+release:
+  name: testrelease
+  namespace: nextcloud
+values:
+  - ../ci/values-minimal.yaml
+tests:
+  - it: web php-fpm runs ROFS
+    template: deployment-web.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem
+          value: true
+
+  - it: web nginx runs ROFS with /tmp emptyDir
+    template: deployment-web.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[1].securityContext.readOnlyRootFilesystem
+          value: true
+      - contains:
+          path: spec.template.spec.containers[1].volumeMounts
+          content:
+            name: nginx-tmp
+            mountPath: /tmp
+
+  - it: notify-push runs ROFS
+    template: deployment-notify-push.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem
+          value: true
+
+  - it: imaginary runs ROFS with /tmp emptyDir (libvips spill)
+    set:
+      imaginary.enabled: true
+    template: deployment-imaginary.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem
+          value: true
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: tmp
+            mountPath: /tmp
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: tmp
+            emptyDir:
+              sizeLimit: 2Gi
+
+  - it: preview runs ROFS (scratch-tmp covers Imagick spill)
+    template: cronjob-preview.yaml
+    set:
+      previews.generator.mode: dedicatedCronJob
+    asserts:
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem
+          value: true
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          content:
+            name: MAGICK_TMPDIR
+            value: "/tmp"
+
+  - it: cron runs ROFS
+    template: cronjob-cron.yaml
+    asserts:
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem
+          value: true
+
+  - it: lifecycle Job runs ROFS with kubectl discovery-cache emptyDir
+    template: job-lifecycle.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem
+          value: true
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: kube-cache
+            mountPath: /var/www/.kube
+
+  - it: apps Job runs ROFS
+    template: job-apps.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem
+          value: true
+
+  - it: post-upgrade Job runs ROFS
+    template: job-post-upgrade.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem
+          value: true
+
+  - it: clamav runs ROFS with required writable mounts
+    set:
+      clamav.enabled: true
+    template: deployment-clamav.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem
+          value: true
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: tmp
+            mountPath: /tmp
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: run
+            mountPath: /run/clamav
+
+  - it: metrics exporter runs ROFS
+    set:
+      metrics.enabled: true
+      # per-value shape: {secretName, key}
+      serverinfo.tokenSecret.secretName: nc-serverinfo
+      serverinfo.tokenSecret.key: token
+    template: deployment-metrics.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem
+          value: true

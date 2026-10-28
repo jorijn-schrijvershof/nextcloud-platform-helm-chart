@@ -1,0 +1,123 @@
+suite: mail-smtp
+release: { name: t, namespace: nc }
+templates:
+  - configmap-rendered-config.yaml
+  - deployment-web.yaml
+  - configmap-config.yaml
+  - configmap-nginx.yaml
+  - configmap-php-ini.yaml
+  - cronjob-cron.yaml
+values:
+  - ../ci/values-minimal.yaml
+tests:
+  - it: emits mail.config.php.tpl as a no-op when disabled
+    template: configmap-rendered-config.yaml
+    asserts:
+      - matchRegex:
+          path: data["mail.config.php.tpl"]
+          pattern: "^<\\?php"
+      - notMatchRegex:
+          path: data["mail.config.php.tpl"]
+          pattern: "mail_smtp"
+
+  - it: renders non-secret keys and explicit mail_smtpauth false when no auth
+    template: configmap-rendered-config.yaml
+    set:
+      mail.enabled: true
+      mail.host: relay.svc.cluster.local
+      mail.port: 25
+      mail.domain: cloud.example.com
+    asserts:
+      - matchRegex:
+          path: data["mail.config.php.tpl"]
+          pattern: "'mail_smtphost'\\s*=>\\s*'relay.svc.cluster.local'"
+      - matchRegex:
+          path: data["mail.config.php.tpl"]
+          pattern: "'mail_smtpport'\\s*=>\\s*25"
+      - matchRegex:
+          path: data["mail.config.php.tpl"]
+          pattern: "'mail_from_address'\\s*=>\\s*'no-reply'"
+      - matchRegex:
+          path: data["mail.config.php.tpl"]
+          pattern: "'mail_domain'\\s*=>\\s*'cloud.example.com'"
+      - matchRegex:
+          path: data["mail.config.php.tpl"]
+          pattern: "'mail_smtpauth'\\s*=>\\s*false"
+      - notMatchRegex:
+          path: data["mail.config.php.tpl"]
+          pattern: "mail_smtpname"
+      - notMatchRegex:
+          path: data["mail.config.php.tpl"]
+          pattern: "mail_smtppassword"
+
+  - it: reads name and password from nc-secrets when auth configured
+    template: configmap-rendered-config.yaml
+    set:
+      mail.enabled: true
+      mail.host: smtp.sendgrid.net
+      mail.port: 587
+      mail.domain: cloud.example.com
+      mail.secretKeys.name: { secretName: nc-mail, key: smtp_name }
+      mail.secretKeys.password: { secretName: nc-mail, key: smtp_password }
+    asserts:
+      - matchRegex:
+          path: data["mail.config.php.tpl"]
+          pattern: "'mail_smtpauth'\\s*=>\\s*true"
+      - matchRegex:
+          path: data["mail.config.php.tpl"]
+          pattern: "file_get_contents\\('/nc-secrets/mail/name'\\)"
+      - matchRegex:
+          path: data["mail.config.php.tpl"]
+          pattern: "file_get_contents\\('/nc-secrets/mail/password'\\)"
+
+  - it: emits mail_smtptimeout only when set
+    template: configmap-rendered-config.yaml
+    set:
+      mail.enabled: true
+      mail.host: relay.example.com
+      mail.domain: cloud.example.com
+      mail.timeout: 30
+    asserts:
+      - matchRegex:
+          path: data["mail.config.php.tpl"]
+          pattern: "'mail_smtptimeout'\\s*=>\\s*30"
+
+  - it: emits disable-verification streamoptions when verifyPeer false
+    template: configmap-rendered-config.yaml
+    set:
+      mail.enabled: true
+      mail.host: relay.internal
+      mail.domain: cloud.example.com
+      mail.tls.verifyPeer: false
+    asserts:
+      - matchRegex:
+          path: data["mail.config.php.tpl"]
+          pattern: "'mail_smtpstreamoptions'\\s*=>\\s*\\['ssl'\\s*=>\\s*\\['verify_peer'\\s*=>\\s*false"
+
+  - it: emits base64 json_decode form when raw streamOptions set
+    template: configmap-rendered-config.yaml
+    set:
+      mail.enabled: true
+      mail.host: relay.internal
+      mail.domain: cloud.example.com
+      mail.tls.verifyPeer: false
+      mail.streamOptions:
+        ssl: { peer_name: relay.internal }
+    asserts:
+      - matchRegex:
+          path: data["mail.config.php.tpl"]
+          pattern: "json_decode\\(base64_decode\\("
+      - notMatchRegex:
+          path: data["mail.config.php.tpl"]
+          pattern: "'verify_peer'\\s*=>\\s*false"
+
+  - it: mounts mail.config.php into the web container
+    template: deployment-web.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: config-rendered
+            mountPath: /var/www/html/config/mail.config.php
+            subPath: mail.config.php
+            readOnly: true

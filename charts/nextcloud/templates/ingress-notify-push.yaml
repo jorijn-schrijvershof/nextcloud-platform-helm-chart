@@ -1,0 +1,42 @@
+{{- if .Values.routing.ingress.enabled }}
+{{- /* Separate Ingress object: in subpath mode the operator-supplied nginx
+       rewrite-target annotation makes EVERY path on an Ingress object regex —
+       isolating notify_push here keeps it off the web `/` route. */ -}}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "nextcloud.componentName" (dict "Root" . "Component" "notify-push") }}
+  labels:
+    {{- include "nextcloud.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/component: notify-push
+    {{- with .Values.routing.ingress.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- with .Values.routing.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.routing.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- if .Values.routing.ingress.tls.enabled }}
+  tls:
+    - secretName: {{ .Values.routing.ingress.tls.secretName }}
+      hosts:
+        {{- range (.Values.routing.ingress.tls.hosts | default (list (include "nextcloud.notifyPushHost" .))) }}
+        - {{ . | quote }}
+        {{- end }}
+  {{- end }}
+  rules:
+    - host: {{ include "nextcloud.notifyPushHost" . | quote }}
+      http:
+        paths:
+          - path: {{ include "nextcloud.notifyPushPathPrefix" . }}
+            pathType: {{ .Values.routing.ingress.pathType }}
+            backend:
+              service:
+                name: {{ include "nextcloud.componentName" (dict "Root" . "Component" "notify-push") }}
+                port:
+                  number: {{ include "nextcloud.componentPort" (dict "Component" "notify-push") }}
+{{- end }}

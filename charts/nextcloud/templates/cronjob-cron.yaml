@@ -1,0 +1,68 @@
+{{- $component := "cron" -}}
+{{- $w := include "nextcloud.mergeWorkload" (dict "Root" . "Component" $component) | fromYaml -}}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "nextcloud.componentName" (dict "Root" . "Component" $component) }}
+  labels:
+    {{- include "nextcloud.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/component: {{ $component }}
+spec:
+  schedule: {{ .Values.cron.schedule | quote }}
+  # Explicitly declare suspend=false. The upgrade orchestrator imperatively
+  # patches this to true during a version-changing helm upgrade; Helm's
+  # three-way merge requires the field to be present in the new manifest
+  # to compute a diff back to false.
+  suspend: false
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 600
+      template:
+        metadata:
+          labels:
+            {{- include "nextcloud.selectorLabels" (dict "Root" . "Component" $component) | nindent 12 }}
+            {{- with $w.podLabels }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- with $w.podAnnotations }}
+          annotations:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+        spec:
+          restartPolicy: Never
+          {{- include "nextcloud.podSpec" (dict "Root" . "Component" $component) | nindent 10 }}
+          initContainers:
+            {{- include "nextcloud.renderConfigInitContainer" . | nindent 12 }}
+            {{- with include "nextcloud.extraInitContainers" (dict "Root" . "Component" $component) }}
+            {{- . | nindent 12 }}
+            {{- end }}
+          containers:
+            - name: cron
+              image: {{ include "nextcloud.image" . }}
+              imagePullPolicy: {{ .Values.image.pullPolicy }}
+              {{- include "nextcloud.containerCommon" (dict "Root" . "Component" $component) | nindent 14 }}
+              command: ["php", "/var/www/html/cron.php"]
+              {{- with include "nextcloud.extraEnv" (dict "Root" . "Component" $component) }}
+              env:
+                {{- . | nindent 16 }}
+              {{- end }}
+              resources:
+                {{- toYaml $w.resources | nindent 16 }}
+              volumeMounts:
+                {{- include "nextcloud.configVolumeMounts" . | nindent 16 }}
+                {{- include "nextcloud.scratchVolumeMounts" . | nindent 16 }}
+                {{- with include "nextcloud.extraVolumeMounts" (dict "Root" . "Component" $component) }}
+                {{- . | nindent 16 }}
+                {{- end }}
+            {{- with include "nextcloud.extraContainers" (dict "Root" . "Component" $component) }}
+            {{- . | nindent 12 }}
+            {{- end }}
+          volumes:
+            {{- include "nextcloud.configVolumes" . | nindent 12 }}
+            {{- with include "nextcloud.extraVolumes" (dict "Root" . "Component" $component) }}
+            {{- . | nindent 12 }}
+            {{- end }}

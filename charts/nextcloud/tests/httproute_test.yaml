@@ -1,0 +1,96 @@
+suite: httproutes
+release:
+  name: testrelease
+  namespace: nextcloud
+values:
+  - ../ci/values-minimal.yaml
+tests:
+  - it: web HTTPRoute is not rendered when routing.gateway.enabled is false
+    template: httproute-web.yaml
+    set:
+      routing.gateway.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: notify-push HTTPRoute is not rendered when routing.gateway.enabled is false
+    template: httproute-notify-push.yaml
+    set:
+      routing.gateway.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: web HTTPRoute attaches to the configured Gateway and uses publicHost
+    template: httproute-web.yaml
+    set:
+      routing.gateway.enabled: true
+      # hostname mode requires a host once a flavor is enabled; subpath keeps this
+      # render valid without an unrelated notifyPush.routing.host.
+      notifyPush.routing.mode: subpath
+    asserts:
+      - equal:
+          path: spec.parentRefs[0].name
+          value: traefik-gw
+      - equal:
+          path: spec.parentRefs[0].namespace
+          value: traefik
+      - equal:
+          path: spec.hostnames[0]
+          value: cloud.example.com
+      - equal:
+          path: spec.rules[0].matches[0].path.type
+          value: PathPrefix
+      - equal:
+          path: spec.rules[0].matches[0].path.value
+          value: /
+      - equal:
+          path: spec.rules[0].backendRefs[0].name
+          value: testrelease-nextcloud-web
+      - equal:
+          path: spec.rules[0].backendRefs[0].port
+          value: 80
+
+  - it: notify-push HTTPRoute strips /push via URLRewrite in subpath mode
+    template: httproute-notify-push.yaml
+    set:
+      routing.gateway.enabled: true
+      notifyPush.routing.mode: subpath
+    asserts:
+      - equal:
+          path: spec.hostnames[0]
+          value: cloud.example.com
+      - equal:
+          path: spec.rules[0].matches[0].path.value
+          value: /push
+      - equal:
+          path: spec.rules[0].filters[0].type
+          value: URLRewrite
+      - equal:
+          path: spec.rules[0].filters[0].urlRewrite.path.type
+          value: ReplacePrefixMatch
+      - equal:
+          path: spec.rules[0].filters[0].urlRewrite.path.replacePrefixMatch
+          value: /
+      - equal:
+          path: spec.rules[0].backendRefs[0].name
+          value: testrelease-nextcloud-notify-push
+      - equal:
+          path: spec.rules[0].backendRefs[0].port
+          value: 7867
+
+  - it: notify-push HTTPRoute uses the dedicated host and a plain / match in hostname mode
+    template: httproute-notify-push.yaml
+    set:
+      routing.gateway.enabled: true
+      notifyPush.routing.mode: hostname
+      notifyPush.routing.host: push.example.com
+    asserts:
+      - equal:
+          path: spec.hostnames[0]
+          value: push.example.com
+      - equal:
+          path: spec.rules[0].matches[0].path.value
+          value: /
+      - notExists:
+          path: spec.rules[0].filters

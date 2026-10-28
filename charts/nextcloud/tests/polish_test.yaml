@@ -1,0 +1,117 @@
+suite: polish
+release:
+  name: testrelease
+  namespace: nextcloud
+  revision: 1
+values:
+  - ../ci/values-minimal.yaml
+tests:
+  - it: dedicated preview generation is a CronJob with Forbid concurrency
+    template: cronjob-preview.yaml
+    set:
+      previews.generator.mode: dedicatedCronJob
+    asserts:
+      - equal:
+          path: kind
+          value: CronJob
+      - equal:
+          path: spec.concurrencyPolicy
+          value: Forbid
+      - equal:
+          path: spec.suspend
+          value: false
+
+  - it: cron uses concurrencyPolicy Forbid
+    template: cronjob-cron.yaml
+    asserts:
+      - equal:
+          path: spec.concurrencyPolicy
+          value: Forbid
+
+  - it: cron CronJob declares suspend false (load-bearing for upgrade Helm three-way merge)
+    template: cronjob-cron.yaml
+    asserts:
+      - equal:
+          path: spec.suspend
+          value: false
+
+  - it: cron resources fit PHP memory_limit plus APCu headroom
+    template: cronjob-cron.yaml
+    asserts:
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].resources.requests.memory
+          value: 512Mi
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].resources.limits.memory
+          value: 2Gi
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].resources.requests["ephemeral-storage"]
+          value: 1Gi
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].resources.limits["ephemeral-storage"]
+          value: 5Gi
+
+  - it: web pod runs as www-data UID 33
+    template: deployment-web.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext.runAsUser
+          value: 33
+      - equal:
+          path: spec.template.spec.securityContext.runAsNonRoot
+          value: true
+
+  - it: PDB is rendered for web (multi-replica, maxUnavailable 1)
+    template: pdb.yaml
+    documentSelector:
+      path: metadata.name
+      value: testrelease-nextcloud-web
+    asserts:
+      - equal:
+          path: spec.maxUnavailable
+          value: 1
+
+  - it: imaginary resources are suppressed when imaginary.enabled is false
+    set:
+      imaginary.enabled: false
+    templates:
+      - deployment-imaginary.yaml
+      - service-imaginary.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: imaginary deployment renders when enabled
+    set:
+      imaginary.enabled: true
+    template: deployment-imaginary.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.runAsUser
+          value: 65534
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem
+          value: true
+      - equal:
+          path: spec.template.spec.containers[0].resources.requests.memory
+          value: 256Mi
+      - equal:
+          path: spec.template.spec.containers[0].resources.limits.memory
+          value: 1Gi
+      - equal:
+          path: spec.template.spec.containers[0].resources.requests["ephemeral-storage"]
+          value: 1Gi
+      - equal:
+          path: spec.template.spec.containers[0].resources.limits["ephemeral-storage"]
+          value: 2Gi
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: tmp
+            mountPath: /tmp
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: tmp
+            emptyDir:
+              sizeLimit: 2Gi

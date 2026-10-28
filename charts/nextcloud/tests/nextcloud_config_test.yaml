@@ -1,0 +1,283 @@
+suite: non-secret Nextcloud system-config escape hatch
+templates:
+  - configmap-config.yaml
+  - configmap-rendered-config.yaml
+  - configmap-nginx.yaml
+  - configmap-php-ini.yaml
+  - deployment-web.yaml
+  - cronjob-cron.yaml
+  - cronjob-preview.yaml
+  - job-apps.yaml
+  - job-lifecycle.yaml
+  - job-post-upgrade.yaml
+release:
+  name: testrelease
+  namespace: nextcloud
+  revision: 1
+values:
+  - ../ci/values-minimal.yaml
+tests:
+  - it: omits the extra config file and mount by default
+    template: configmap-config.yaml
+    asserts:
+      - notExists:
+          path: data["zz-extra.config.php"]
+
+  - it: omits the extra config mount by default
+    template: deployment-web.yaml
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: config-static
+            mountPath: /var/www/html/config/zz-extra.config.php
+            subPath: zz-extra.config.php
+            readOnly: true
+
+  - it: serializes nested JSON-compatible values through base64
+    template: configmap-config.yaml
+    set:
+      userOidc.enrichLoginIdTokenWithUserinfo: true
+      nextcloudConfig:
+        extra:
+          allow_local_remote_servers: true
+          user_oidc:
+            some_future_option: false
+    asserts:
+      - matchRegex:
+          path: data["zz-extra.config.php"]
+          pattern: "base64_decode\\('eyJhbGxvd19sb2NhbF9yZW1vdGVfc2VydmVycyI6dHJ1ZSwidXNlcl9vaWRjIjp7ImVucmljaF9sb2dpbl9pZF90b2tlbl93aXRoX3VzZXJpbmZvIjp0cnVlLCJzb21lX2Z1dHVyZV9vcHRpb24iOmZhbHNlfX0=', true\\)"
+      - matchRegex:
+          path: data["zz-extra.config.php"]
+          pattern: "JSON_THROW_ON_ERROR"
+      - matchRegex:
+          path: data["zz-extra.config.php"]
+          pattern: "\\$CONFIG = \\$ncNormalizeConfigValue\\(\\$ncExtraConfig\\)"
+      - matchRegex:
+          path: data["zz-extra.config.php"]
+          pattern: "return array_map\\(\\$ncNormalizeConfigValue, \\$value\\)"
+      - notMatchRegex:
+          path: data["zz-extra.config.php"]
+          pattern: "array_replace_recursive"
+      - notMatchRegex:
+          path: data["zz-extra.config.php"]
+          pattern: "allow_local_remote_servers"
+      - matchRegex:
+          path: data["apps.config.php"]
+          pattern: "'enrich_login_id_token_with_userinfo' => true"
+
+  - it: treats PHP-looking strings as inert encoded data
+    template: configmap-config.yaml
+    set:
+      nextcloudConfig.extra.literal: "'); system('id'); //"
+    asserts:
+      - matchRegex:
+          path: data["zz-extra.config.php"]
+          pattern: "base64_decode\\('[A-Za-z0-9+/=]+', true\\)"
+      - notMatchRegex:
+          path: data["zz-extra.config.php"]
+          pattern: "system\\('id'\\)"
+
+  - it: preserves JSON lists as complete values
+    template: configmap-config.yaml
+    set:
+      nextcloudConfig:
+        extra:
+          list:
+            - only
+    asserts:
+      - matchRegex:
+          path: data["zz-extra.config.php"]
+          pattern: "eyJsaXN0IjpbIm9ubHkiXX0="
+
+  - it: mounts configured extra config into the web PHP container
+    template: deployment-web.yaml
+    set:
+      nextcloudConfig.extra.allow_local_remote_servers: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: config-static
+            mountPath: /var/www/html/config/zz-extra.config.php
+            subPath: zz-extra.config.php
+            readOnly: true
+
+  - it: copies extra config into the lifecycle Job writable config
+    template: job-lifecycle.yaml
+    set:
+      nextcloudConfig.extra.allow_local_remote_servers: true
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.initContainers[2].args[0]
+          pattern: "cp /config-static/\\*config\\.php\\s+/config-writable/"
+      - matchRegex:
+          path: spec.template.spec.initContainers[2].args[0]
+          pattern: "rm -f /config-writable/zz-extra\\.config\\.php"
+      - matchRegex:
+          path: spec.template.spec.initContainers[2].args[0]
+          pattern: "file_put_contents\\(\\$argv\\[1\\], \\$payload\\)"
+
+  - it: copies extra config into the post-upgrade Job writable config
+    template: job-post-upgrade.yaml
+    set:
+      nextcloudConfig.extra.allow_local_remote_servers: true
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.initContainers[1].args[0]
+          pattern: "cp /config-static/\\*config\\.php\\s+/config-writable/"
+      - matchRegex:
+          path: spec.template.spec.initContainers[1].args[0]
+          pattern: "rm -f /config-writable/zz-extra\\.config\\.php"
+      - matchRegex:
+          path: spec.template.spec.initContainers[1].args[0]
+          pattern: "file_put_contents\\(\\$argv\\[1\\], \\$payload\\)"
+
+  - it: removes stale extra config from the lifecycle Job when extra becomes empty
+    template: job-lifecycle.yaml
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.initContainers[2].args[0]
+          pattern: "rm -f /config-writable/zz-extra\\.config\\.php"
+      - notMatchRegex:
+          path: spec.template.spec.initContainers[2].args[0]
+          pattern: "file_put_contents"
+
+  - it: mounts configured extra config into the apps Job
+    template: job-apps.yaml
+    set:
+      nextcloudConfig.extra.allow_local_remote_servers: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: config-static
+            mountPath: /var/www/html/config/zz-extra.config.php
+            subPath: zz-extra.config.php
+            readOnly: true
+
+  - it: mounts configured extra config into the cron workload
+    template: cronjob-cron.yaml
+    set:
+      nextcloudConfig.extra.allow_local_remote_servers: true
+    asserts:
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].volumeMounts
+          content:
+            name: config-static
+            mountPath: /var/www/html/config/zz-extra.config.php
+            subPath: zz-extra.config.php
+            readOnly: true
+
+  - it: mounts configured extra config into the dedicated preview workload
+    template: cronjob-preview.yaml
+    set:
+      previews.generator.mode: dedicatedCronJob
+      nextcloudConfig.extra.allow_local_remote_servers: true
+    asserts:
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].volumeMounts
+          content:
+            name: config-static
+            mountPath: /var/www/html/config/zz-extra.config.php
+            subPath: zz-extra.config.php
+            readOnly: true
+
+  - it: rejects a scalar extra block
+    template: configmap-config.yaml
+    set:
+      nextcloudConfig.extra: invalid
+    asserts:
+      - failedTemplate:
+          errorPattern: "/nextcloudConfig/extra"
+
+  - it: rejects null because it is outside the supported JSON-compatible types
+    template: configmap-config.yaml
+    set:
+      nextcloudConfig:
+        extra:
+          unsupported: null
+    asserts:
+      - failedTemplate:
+          errorPattern: "/nextcloudConfig/extra/unsupported"
+
+  - it: rejects top-level database config owned by the chart
+    template: deployment-web.yaml
+    set:
+      nextcloudConfig.extra.dbpassword: visible-password
+    asserts:
+      - failedTemplate:
+          errorMessage: "nextcloud: nextcloudConfig.extra.dbpassword is already owned by database.secretKeys and cannot be set through nextcloudConfig.extra"
+
+  - it: rejects config_is_read_only owned by the runtime contract
+    template: deployment-web.yaml
+    set:
+      nextcloudConfig.extra.config_is_read_only: false
+    asserts:
+      - failedTemplate:
+          errorMessage: "nextcloud: nextcloudConfig.extra.config_is_read_only is already owned by the chart runtime contract and cannot be set through nextcloudConfig.extra"
+
+  - it: rejects maintenance state owned by lifecycle orchestration
+    template: deployment-web.yaml
+    set:
+      nextcloudConfig.extra.maintenance: true
+    asserts:
+      - failedTemplate:
+          errorMessage: "nextcloud: nextcloudConfig.extra.maintenance is already owned by the lifecycle contract and cannot be set through nextcloudConfig.extra"
+
+  - it: rejects the nested OIDC setting with a first-class value
+    template: deployment-web.yaml
+    set:
+      nextcloudConfig:
+        extra:
+          user_oidc:
+            enrich_login_id_token_with_userinfo: true
+    asserts:
+      - failedTemplate:
+          errorMessage: "nextcloud: nextcloudConfig.extra.user_oidc.enrich_login_id_token_with_userinfo is already owned by userOidc.enrichLoginIdTokenWithUserinfo and cannot be set through nextcloudConfig.extra"
+
+  - it: requires user_oidc to be a map so chart settings can coexist
+    template: deployment-web.yaml
+    set:
+      nextcloudConfig.extra.user_oidc: disabled
+    asserts:
+      - failedTemplate:
+          errorMessage: "nextcloud: nextcloudConfig.extra.user_oidc must be a map so it can coexist with chart-managed user_oidc settings"
+
+  - it: allows unrelated log condition keys to coexist with admin audit
+    template: configmap-config.yaml
+    set:
+      logging.adminAudit.enabled: true
+      nextcloudConfig:
+        extra:
+          log.condition:
+            users:
+              - alice
+    asserts:
+      - matchRegex:
+          path: data["zz-extra.config.php"]
+          pattern: "eyJsb2cuY29uZGl0aW9uIjp7ImFwcHMiOlsiYWRtaW5fYXVkaXQiXSwidXNlcnMiOlsiYWxpY2UiXX19"
+      - matchRegex:
+          path: data["logging.config.php"]
+          pattern: "\\['admin_audit'\\]"
+
+  - it: rejects the chart-owned admin audit app condition
+    template: deployment-web.yaml
+    set:
+      nextcloudConfig:
+        extra:
+          log.condition:
+            apps:
+              - another-app
+    asserts:
+      - failedTemplate:
+          errorMessage: "nextcloud: nextcloudConfig.extra.log.condition.apps is already owned by logging.adminAudit and cannot be set through nextcloudConfig.extra"
+
+  - it: requires log condition to be a map so chart settings can coexist
+    template: deployment-web.yaml
+    set:
+      nextcloudConfig.extra:
+        log.condition: disabled
+    asserts:
+      - failedTemplate:
+          errorMessage: "nextcloud: nextcloudConfig.extra.log.condition must be a map so it can coexist with chart-managed logging conditions"

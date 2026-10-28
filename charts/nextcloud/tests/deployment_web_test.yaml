@@ -1,0 +1,357 @@
+suite: deployment-web
+templates:
+  - deployment-web.yaml
+  - configmap-config.yaml
+  - configmap-rendered-config.yaml
+  - configmap-nginx.yaml
+  - configmap-php-ini.yaml
+release:
+  name: testrelease
+  namespace: nextcloud
+values:
+  - ../ci/values-minimal.yaml
+tests:
+  - it: uses RollingUpdate strategy
+    template: deployment-web.yaml
+    asserts:
+      - equal:
+          path: spec.strategy.type
+          value: RollingUpdate
+
+  - it: defaults to 3 web replicas
+    template: deployment-web.yaml
+    asserts:
+      - equal:
+          path: spec.replicas
+          value: 3
+
+  - it: has two containers (php-fpm + nginx)
+    template: deployment-web.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].name
+          value: php-fpm
+      - equal:
+          path: spec.template.spec.containers[1].name
+          value: nginx
+
+  - it: php-fpm container mounts backgroundjobs.config.php (maintenance_window_start)
+    template: deployment-web.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: config-static
+            mountPath: /var/www/html/config/backgroundjobs.config.php
+            subPath: backgroundjobs.config.php
+            readOnly: true
+
+  - it: runs the render-config init container
+    template: deployment-web.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].name
+          value: render-config
+
+  - it: includes a topology spread constraint on hostname
+    template: deployment-web.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.topologySpreadConstraints[0].topologyKey
+          value: kubernetes.io/hostname
+
+  - it: drops all capabilities on php-fpm
+    template: deployment-web.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].securityContext.capabilities.drop
+          content: ALL
+
+  - it: php-fpm runs with readOnlyRootFilesystem true
+    template: deployment-web.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem
+          value: true
+
+  - it: nginx runs with readOnlyRootFilesystem true
+    template: deployment-web.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[1].securityContext.readOnlyRootFilesystem
+          value: true
+
+  - it: nginx mounts a writable /tmp emptyDir
+    template: deployment-web.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[1].volumeMounts
+          content:
+            name: nginx-tmp
+            mountPath: /tmp
+
+  - it: nginx-tmp emptyDir volume is declared
+    template: deployment-web.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: nginx-tmp
+            emptyDir:
+              sizeLimit: 64Mi
+
+  - it: nginx uses default resources from values
+    template: deployment-web.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[1].resources.requests.cpu
+          value: 100m
+      - equal:
+          path: spec.template.spec.containers[1].resources.requests.memory
+          value: 64Mi
+      - equal:
+          path: spec.template.spec.containers[1].resources.limits.memory
+          value: 512Mi
+      - equal:
+          path: spec.template.spec.containers[1].resources.requests["ephemeral-storage"]
+          value: 128Mi
+      - equal:
+          path: spec.template.spec.containers[1].resources.limits["ephemeral-storage"]
+          value: 512Mi
+
+  - it: php-fpm uses resource defaults sized for 12 workers at 512M
+    template: deployment-web.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].resources.requests.cpu
+          value: 500m
+      - equal:
+          path: spec.template.spec.containers[0].resources.requests.memory
+          value: 4Gi
+      - equal:
+          path: spec.template.spec.containers[0].resources.limits.memory
+          value: 10Gi
+      - equal:
+          path: spec.template.spec.containers[0].resources.requests["ephemeral-storage"]
+          value: 20Gi
+      - equal:
+          path: spec.template.spec.containers[0].resources.limits["ephemeral-storage"]
+          value: 24Gi
+
+  - it: php-fpm /tmp emptyDir is sized for one max-size classic upload
+    template: deployment-web.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: scratch-tmp
+            emptyDir:
+              sizeLimit: 20Gi
+
+  - it: nginx resources are overridable
+    template: deployment-web.yaml
+    set:
+      web.nginx.resources:
+        requests: { cpu: 200m, memory: 128Mi }
+        limits:   { memory: 1Gi }
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[1].resources.requests.cpu
+          value: 200m
+      - equal:
+          path: spec.template.spec.containers[1].resources.limits.memory
+          value: 1Gi
+
+  - it: nginx has all three probes by default
+    template: deployment-web.yaml
+    asserts:
+      - isNotNull:
+          path: spec.template.spec.containers[1].livenessProbe
+      - isNotNull:
+          path: spec.template.spec.containers[1].readinessProbe
+      - isNotNull:
+          path: spec.template.spec.containers[1].startupProbe
+
+  - it: php-fpm probes check loopback from inside the container
+    template: deployment-web.yaml
+    asserts:
+      - isNotNull:
+          path: spec.template.spec.containers[0].livenessProbe.exec
+      - isNotNull:
+          path: spec.template.spec.containers[0].readinessProbe.exec
+      - isNotNull:
+          path: spec.template.spec.containers[0].startupProbe.exec
+      - notExists:
+          path: spec.template.spec.containers[0].livenessProbe.tcpSocket
+      - matchRegex:
+          path: spec.template.spec.containers[0].readinessProbe.exec.command[2]
+          pattern: '127\.0\.0\.1'
+
+  - it: nginx probes are overridable
+    template: deployment-web.yaml
+    set:
+      web.nginx.probes:
+        liveness:
+          periodSeconds: 60
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[1].livenessProbe.periodSeconds
+          value: 60
+      - equal:
+          path: spec.template.spec.containers[1].livenessProbe.httpGet.path
+          value: /healthz
+
+  - it: nginx ConfigMap overrides the compiled-default temp paths
+    template: configmap-nginx.yaml
+    asserts:
+      - matchRegex:
+          path: data["nginx.conf"]
+          pattern: 'client_body_temp_path /tmp/nginx-client-body'
+      - matchRegex:
+          path: data["nginx.conf"]
+          pattern: 'fastcgi_max_temp_file_size 0'
+
+  - it: php-fpm container mounts localization.config.php (default_phone_region)
+    template: deployment-web.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: config-static
+            mountPath: /var/www/html/config/localization.config.php
+            subPath: localization.config.php
+            readOnly: true
+
+  - it: renders opinionated PHP runtime defaults
+    template: configmap-php-ini.yaml
+    asserts:
+      - matchRegex:
+          path: data["zz-nextcloud-runtime.ini"]
+          pattern: "memory_limit = 512M"
+      - matchRegex:
+          path: data["zz-nextcloud-runtime.ini"]
+          pattern: "upload_max_filesize = 16G"
+      - matchRegex:
+          path: data["zz-nextcloud-runtime.ini"]
+          pattern: "post_max_size = 17G"
+      - matchRegex:
+          path: data["zz-nextcloud-runtime.ini"]
+          pattern: "max_execution_time = 3600"
+      - matchRegex:
+          path: data["zz-nextcloud-runtime.ini"]
+          pattern: "max_input_time = 3600"
+      - matchRegex:
+          path: data["zz-nextcloud-runtime.ini"]
+          pattern: "output_buffering = 0"
+
+  - it: renders roomy APCu defaults
+    template: configmap-php-ini.yaml
+    asserts:
+      - matchRegex:
+          path: data["zz-nextcloud-apcu.ini"]
+          pattern: "apc.shm_size = 256M"
+      - matchRegex:
+          path: data["zz-nextcloud-apcu.ini"]
+          pattern: "apc.enable_cli = 1"
+
+  - it: renders roomy OPcache defaults
+    template: configmap-php-ini.yaml
+    asserts:
+      - matchRegex:
+          path: data["zz-nextcloud-opcache.ini"]
+          pattern: "opcache.memory_consumption = 512"
+      - matchRegex:
+          path: data["zz-nextcloud-opcache.ini"]
+          pattern: "opcache.max_accelerated_files = 40000"
+      - matchRegex:
+          path: data["zz-nextcloud-opcache.ini"]
+          pattern: "opcache.interned_strings_buffer = 64"
+      - matchRegex:
+          path: data["zz-nextcloud-opcache.ini"]
+          pattern: "opcache.save_comments = 1"
+      - matchRegex:
+          path: data["zz-nextcloud-opcache.ini"]
+          pattern: "opcache.validate_timestamps = 0"
+      - matchRegex:
+          path: data["zz-nextcloud-opcache.ini"]
+          pattern: "opcache.jit_buffer_size = 0"
+
+  - it: renders bounded FPM defaults for a 10Gi PHP pod
+    template: configmap-php-ini.yaml
+    asserts:
+      - matchRegex:
+          path: data["www.conf"]
+          pattern: "pm = dynamic"
+      - matchRegex:
+          path: data["www.conf"]
+          pattern: "pm.max_children = 12"
+      - matchRegex:
+          path: data["www.conf"]
+          pattern: "pm.start_servers = 6"
+      - matchRegex:
+          path: data["www.conf"]
+          pattern: "pm.min_spare_servers = 4"
+      - matchRegex:
+          path: data["www.conf"]
+          pattern: "pm.max_spare_servers = 8"
+      - matchRegex:
+          path: data["www.conf"]
+          pattern: "request_terminate_timeout = 3700s"
+
+  - it: mounts chart-owned PHP ini and FPM files into the web php-fpm container
+    template: deployment-web.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: php-ini
+            mountPath: /usr/local/etc/php/conf.d/zz-nextcloud-runtime.ini
+            subPath: zz-nextcloud-runtime.ini
+            readOnly: true
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: php-ini
+            mountPath: /usr/local/etc/php/conf.d/zz-nextcloud-apcu.ini
+            subPath: zz-nextcloud-apcu.ini
+            readOnly: true
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: php-ini
+            mountPath: /usr/local/etc/php/conf.d/zz-nextcloud-opcache.ini
+            subPath: zz-nextcloud-opcache.ini
+            readOnly: true
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: php-ini
+            mountPath: /usr/local/etc/php-fpm.d/www.conf
+            subPath: www.conf
+            readOnly: true
+
+  - it: renders and mounts user PHP and FPM snippets
+    template: deployment-web.yaml
+    set:
+      php.customIni:
+        zzz-local.ini: |-
+          max_input_vars = 12000
+      web.fpm.customConfigs:
+        zzz-local-pool.conf: |-
+          [www]
+          pm.status_path = /local-status
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: php-ini
+            mountPath: /usr/local/etc/php/conf.d/zzz-local.ini
+            subPath: zzz-local.ini
+            readOnly: true
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: php-ini
+            mountPath: /usr/local/etc/php-fpm.d/zzz-local-pool.conf
+            subPath: zzz-local-pool.conf
+            readOnly: true

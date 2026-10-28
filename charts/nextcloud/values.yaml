@@ -1,0 +1,1012 @@
+# =============================================================================
+# Nextcloud HA Helm chart — values.yaml
+# =============================================================================
+# Shape: per-workload subtrees (`web`, `notifyPush`, `imaginary`, `preview`,
+# `cron`, `jobs.*`) use the shared workload defaults where the Kubernetes
+# resource kind supports the field. Deployment-only fields are documented at
+# the subtree that owns them. Shared defaults live under `global`.
+# Workload-scoped values override `global` via the
+# `nextcloud.mergeWorkload` helper. Required inputs (Secret references,
+# publicHost, Gateway) are at the top level.
+#
+# Schema validation: charts/nextcloud/values.schema.json. Edit values, run
+# scripts/gen-schema.sh, and commit both in the same commit.
+#
+# Authoring rules: see AGENTS.md.
+# =============================================================================
+
+# -- Override the chart name used in labels/selectors.
+nameOverride: ""
+
+# -- Override the full release name used as the base for resource names.
+fullnameOverride: ""
+
+# -- GitOps controller integration.
+gitops:
+  argocd:
+    # -- Render Argo CD hook/sync-wave annotations instead of Helm hook
+    # annotations for lifecycle Jobs. Required when Argo CD manages the chart
+    # because Argo cannot distinguish Helm install from upgrade.
+    enabled: false
+
+# -- Compliant Nextcloud FPM runtime image. See docs/image-contract.md.
+image:
+  # -- Image repository.
+  repository: code.jorijn.dev/nextcloud-platform/image-template
+  # -- Image tag (matches Nextcloud version + build number; e.g. "32.0.10-1").
+  # Mutually exclusive with `digest` — set one, not both. _validate.tpl
+  # enforces this.
+  tag: ""
+  # -- Image digest (sha256:...). When set, wins over `tag` and the image
+  # reference becomes `repo@sha256:...`. Recommended for production: pinned
+  # digests survive registry tag mutation. Mutually exclusive with `tag`.
+  digest: ""
+  # -- Pull policy.
+  pullPolicy: IfNotPresent
+
+# -- Public hostname users reach Nextcloud on. Required.
+publicHost: ""
+
+# -- Admin credentials used only at first install. Required.
+adminUser:
+  # -- Per-value Secret references. Each value is { secretName, key }.
+  secretKeys:
+    username: { secretName: "", key: username }
+    password: { secretName: "", key: password }
+
+# -- Stable per-install identifiers. Required, never rotated.
+#   kubectl create secret generic nc-instance \
+#     --from-literal=instanceid=$(openssl rand -hex 16) \
+#     --from-literal=passwordsalt=$(openssl rand -hex 32) \
+#     --from-literal=secret=$(openssl rand -hex 32)
+instance:
+  # -- Per-value Secret references. Each value is { secretName, key }.
+  secretKeys:
+    instanceid:   { secretName: "", key: instanceid }
+    passwordsalt: { secretName: "", key: passwordsalt }
+    secret:       { secretName: "", key: secret }
+
+# -- External PostgreSQL connection (via PgBouncer).
+# Defaults match CNPG-generated Secrets (dbname/username). Tip: keep all keys
+# in one Secret with a YAML merge-key anchor in your own values:
+#   database:
+#     secretKeys:
+#       host: { <<: &dbref { secretName: nc-db }, key: host }
+#       port: { <<: *dbref, key: port }
+database:
+  secretKeys:
+    host:     { secretName: "", key: host }
+    port:     { secretName: "", key: port }
+    name:     { secretName: "", key: dbname }
+    user:     { secretName: "", key: username }
+    password: { secretName: "", key: password }
+  # -- Optional per-key override for notify_push only. notify_push (sqlx)
+  # collides under PgBouncer transaction pooling; point host at the unpooled
+  # primary. Any key omitted here falls back to secretKeys above. host is
+  # required when this block is present (see _validate.tpl).
+  notifyPushSecretKeys: {}
+
+# -- External Redis Sentinel via TCP VIP proxy.
+redis:
+  # -- Per-value Secret references. Each value is { secretName, key }.
+  secretKeys:
+    host:     { secretName: "", key: host }
+    port:     { secretName: "", key: port }
+    password: { secretName: "", key: password }
+  # -- Redis TLS settings for Nextcloud Redis clients.
+  tls:
+    enabled: false
+
+# -- External S3-compatible object storage.
+objectStore:
+  # -- Per-value Secret references. Each value is { secretName, key }.
+  secretKeys:
+    endpoint: { secretName: "", key: endpoint }
+    bucket:   { secretName: "", key: bucket }
+    region:   { secretName: "", key: region }
+    key:      { secretName: "", key: key }
+    secret:   { secretName: "", key: secret }
+  # -- Required for MinIO and Ceph RGW.
+  usePathStyle: true
+  # -- Server-side encryption with a customer-supplied key (SSE-C). The key is
+  # a single, static, instance-wide value with NO rotation path: once objects
+  # are written encrypted, losing or changing the key permanently destroys all
+  # S3 data. Back the key up out-of-band and enable only on a fresh/empty
+  # bucket — Nextcloud sends the SSE-C key header on every read, so any objects
+  # already stored without SSE-C become inaccessible to Nextcloud once it is on.
+  sseC:
+    enabled: false
+    # -- Secret with key `sse_c_key`: a raw 32-byte key, base64-encoded
+    # (`openssl rand -base64 32`). Nextcloud base64-decodes it for AES256.
+    secretKeys:
+      key: { secretName: "", key: sse_c_key }
+
+# -- HTTP routing. AT MOST ONE flavor may be enabled (enforced in
+# _validate.tpl); enabling none is valid (e.g. traffic reaches the Services via
+# a Cloudflare Tunnel). All flavors route the same `publicHost` to the same
+# Services and differ only in resource kind, how TLS is referenced, and how the
+# notify_push subpath rewrite is expressed. `publicHost` lives at the top level
+# (it also feeds overwrite.cli.url / trusted_domains), not here.
+routing:
+  # -- Gateway API (gateway.networking.k8s.io/v1 HTTPRoute), referencing a
+  # pre-existing Gateway. The Gateway listener owns the TLS cert (operator /
+  # overlay concern), so there is no tls block here.
+  gateway:
+    enabled: false
+    # -- Name of the pre-existing Gateway. Required when enabled.
+    name: ""
+    # -- Namespace of the pre-existing Gateway. Required when enabled.
+    namespace: ""
+    # -- Optional listener sectionName to attach to.
+    sectionName: ""
+    annotations: {}
+    labels: {}
+  # -- Classic Ingress (networking.k8s.io/v1). Controller-agnostic. NOTE:
+  # subpath notify_push (notifyPush.routing.mode: subpath) is effectively
+  # nginx-only on this flavor — the chart ships NO controller-specific rewrite
+  # annotation, so you must supply nginx.ingress.kubernetes.io/rewrite-target
+  # (and a capture-group path) via .annotations. hostname mode is the portable
+  # default and needs none of this.
+  ingress:
+    enabled: false
+    # -- spec.ingressClassName. Empty omits the field (cluster default applies).
+    className: ""
+    # -- Extra annotations on both the web and notify_push Ingress objects. No
+    # controller-specific defaults are shipped (an nginx annotation is silent
+    # noise on Traefik/Cilium).
+    annotations: {}
+    labels: {}
+    # -- pathType for generated rules. Never ImplementationSpecific (it is an
+    # exact match on Cilium/Istio, which breaks the root route).
+    pathType: Prefix
+    tls:
+      enabled: false
+      # -- Name of an EXISTING kubernetes.io/tls Secret. Required when enabled.
+      # The chart references it; it never provisions certificates.
+      secretName: ""
+      # -- Hosts for the tls entry. Empty defaults to each object's own host
+      # (publicHost for web, notifyPushHost for notify_push). Set explicitly for
+      # a wildcard/SAN cert covering both.
+      hosts: []
+  # -- Traefik IngressRoute + Middleware. These are CRDs the chart does not own
+  # (like metrics.serviceMonitor's ServiceMonitor) — `helm install` fails if
+  # Traefik's CRDs are absent. Deliberately thin; use extraManifests for
+  # anything beyond web + notify_push routing.
+  ingressRoute:
+    enabled: false
+    # -- apiVersion for IngressRoute AND Middleware. Overridable because Traefik
+    # v2→v3 moved the group traefik.containo.us → traefik.io. Default targets
+    # Traefik v3.
+    apiVersion: traefik.io/v1alpha1
+    # -- Traefik static-config entryPoint names the routes bind to.
+    entryPoints:
+      - websecure
+    # -- Existing Traefik Middleware references attached, in order, to the
+    # primary Nextcloud web route. Each entry requires `name`; `namespace` is
+    # optional and requires Traefik cross-namespace references to be enabled.
+    # The chart references these resources but does not create them. The
+    # notify_push route remains separate and only receives its chart-managed
+    # StripPrefix middleware when subpath routing is enabled.
+    middlewares: []
+    #  - name: nextcloud-headers
+    #  - name: shared-rate-limit
+    #    namespace: traefik-system
+    annotations: {}
+    labels: {}
+    tls:
+      enabled: true
+      # -- Existing Secret name. Empty = Traefik's own default cert/resolver
+      # (still no cert logic in the chart).
+      secretName: ""
+
+# -- Generic passthrough for routing setups no first-class flavor models
+# (custom Middlewares, IngressRouteTCP, ServersTransport, multi-cluster). Each
+# entry is a string rendered with `tpl` against the root context, so it may use
+# {{ include "nextcloud.componentName" ... }} / {{ .Release.* }}. NOT mutually
+# exclusive with the flavors above.
+extraManifests: []
+
+# -- Trusted reverse proxy CIDRs/addresses. Public default is empty. When the
+# chart renders Ingress, Gateway API, or IngressRoute resources, set this to the
+# proxies that are allowed to provide X-Forwarded-* headers. Surfaces as
+# `trusted_proxies` in config.php.
+trustedProxies: []
+
+# -- Additional trusted_domains beyond publicHost.
+trustedDomains: []
+
+# -- PHP runtime tuning applied to every chart-managed PHP workload. Defaults
+# are intentionally roomy for serious deployments: large OPcache budget, APCu
+# local-cache tuning, long upload timeouts, and explicit temporary-storage sizing.
+# Custom snippets are ConfigMap data; do not put secrets here.
+php:
+  # -- PHP memory_limit. Nextcloud documents 512M as the minimum practical
+  # value; increase only together with FPM worker/pod memory sizing.
+  memoryLimit: 512M
+  # -- Rendered to upload_max_filesize.
+  uploadLimit: 16G
+  # -- Rendered to post_max_size. Keep larger than uploadLimit so multipart
+  # request overhead does not reduce the effective maximum upload size.
+  postMaxSize: 17G
+  # -- Size limit for the /tmp emptyDir mounted into chart-managed PHP
+  # workloads. The default supports one max-size classic upload per pod plus
+  # overhead. Increase this together with web ephemeral-storage resources when
+  # you want more concurrent non-chunked max-size uploads per web pod.
+  tmpSizeLimit: 20Gi
+  # -- Long-running WebDAV/chunked upload timeout in seconds.
+  maxExecutionTime: 3600
+  # -- Request body parsing timeout in seconds.
+  maxInputTime: 3600
+  # -- Form/input variable budget for complex apps and admin forms.
+  maxInputVars: 10000
+  # -- Maximum files accepted in one multipart request.
+  maxFileUploads: 100
+  # -- Must be disabled for large uploads to avoid memory-related failures.
+  outputBuffering: "0"
+  # -- PHP realpath cache size.
+  realpathCacheSize: 32M
+  # -- PHP realpath cache TTL in seconds.
+  realpathCacheTtl: 600
+  apcu:
+    # -- Render APCu tuning. APCu backs memcache.local; Redis remains the
+    # distributed cache, file-locking backend, and PHP session backend.
+    enabled: true
+    # -- APCu shared-memory size. Nextcloud says 32M is usually too low and
+    # 128M is a starting point; this chart defaults higher for enterprise use.
+    shmSize: 256M
+    # -- Enable APCu for CLI jobs so occ/cron can use the same local cache
+    # backend as web PHP.
+    enableCli: true
+  opcache:
+    # -- Render OPcache tuning.
+    enabled: true
+    # -- OPcache bytecode memory in MB.
+    memoryConsumption: 512
+    # -- Interned string buffer in MB.
+    internedStringsBuffer: 64
+    # -- Max PHP files held in OPcache. NC32 plus apps can exceed 20k files.
+    maxAcceleratedFiles: 40000
+    # -- Nextcloud requires opcode comments to be preserved.
+    saveComments: true
+    # -- Immutable-runtime optimization. Requires pod rollout/FPM restart after
+    # code, app, or config changes.
+    validateTimestamps: false
+    jit:
+      # -- Keep JIT off by default for predictable multi-arch Kubernetes behavior.
+      enabled: false
+      # -- JIT buffer size. Ignored by PHP unless JIT is enabled.
+      bufferSize: 0
+  # -- Extra PHP .ini files mounted into /usr/local/etc/php/conf.d for every
+  # chart-managed PHP workload. Keys are filenames such as zzz-local.ini.
+  customIni: {}
+
+# -- Hour (UTC, 0-23) at which Nextcloud's daily maintenance window opens.
+# Time-insensitive background jobs (activity cleanup, update checks,
+# suspicious-login training) are deferred to the 4-hour window
+# [start, start+4) instead of running during peak usage; time-sensitive jobs
+# still run every cron tick. Surfaces as `maintenance_window_start` in
+# config.php. NOTE: UTC, not server-local time — shift it for US-centric
+# instances (e.g. 9-11 lands the window in US overnight hours). Only takes
+# effect under system cron (this chart's cron mode); ignored by AJAX/webcron.
+maintenanceWindowStart: 1
+
+# -- Default region for validating phone numbers entered without a country
+# code, as an uppercase ISO 3166-1 alpha-2 code (e.g. "NL", "US", "GB").
+# Surfaces as `default_phone_region` in config.php. Left empty: Nextcloud
+# rejects profile phone numbers entered without a country code and shows an
+# admin-overview notice (numbers in +E.164 form are still accepted). Must be
+# uppercase — Nextcloud's notice only checks presence, but libphonenumber
+# silently fails to parse a lowercase or malformed code.
+defaultPhoneRegion: ""
+
+# -- Additional non-secret Nextcloud system configuration. Values are rendered
+# into a visible ConfigMap; never place credentials, tokens, or other secrets
+# here. Chart-managed config paths are rejected to keep one owner per setting.
+nextcloudConfig:
+  # -- Extra JSON-compatible values merged into `$CONFIG` after chart-owned
+  # config snippets. Supports booleans, strings, numbers, lists, and nested maps.
+  # Raw PHP is not accepted. Maximum serialized JSON size: 65536 bytes.
+  extra: {}
+
+# -- Logging configuration.
+logging:
+  # -- Admin audit logging. When enabled, the chart ensures the admin_audit app
+  # is enabled and sends its INFO-level events to the container error log without
+  # lowering the global WARN threshold. Turning this off removes the logging
+  # config but does not disable an already-enabled app; list admin_audit under
+  # apps.disable when that is desired.
+  adminAudit:
+    # -- Enable and configure the admin_audit app.
+    enabled: false
+
+# -- Optional Collabora integration (configures richdocuments app to point at it).
+collabora:
+  # -- Full https URL of the Collabora install (empty disables integration).
+  url: ""
+  # -- Internal URL Collabora uses for the WOPI back-channel.
+  wopiCallbackUrl: ""
+  # -- richdocuments `wopi_allowlist` — CIDRs allowed to call WOPI callbacks.
+  wopiAllowlist: []
+
+# -- Serverinfo API token for monitoring. Configures Nextcloud's serverinfo
+# app with the given NC-Token via lifecycle/post-upgrade Jobs. Decoupled
+# from metrics.enabled — users with external monitoring can set this without
+# enabling the in-chart exporter.
+serverinfo:
+  # -- Per-value Secret reference for the serverinfo NC-Token (consumed as
+  # env by the metrics exporter and lifecycle/post-upgrade Jobs). { secretName, key }.
+  tokenSecret: { secretName: "", key: token }
+
+# -- Apps to ensure enabled post-install/upgrade.
+apps:
+  enable:
+    - firstrunwizard
+  # -- Apps to ensure disabled post-install/upgrade.
+  disable: []
+
+# -- User-supplied shell commands run inside the apps Job on EVERY deploy
+# (post-install + post-upgrade), AFTER the chart's own app configuration, so a
+# command reconfiguring an app the chart also touches wins. For apps the chart
+# has no native block for (e.g. drawio). Commands run under `set -eu`; a failing
+# command fails the deploy — append `|| true` to opt one into best-effort.
+# Commands MUST be idempotent (they re-run on every deploy). Write the full
+# `php /var/www/html/occ ...`; nothing is rewritten.
+customCommands:
+  # -- Shell commands run verbatim in the apps Job on every deploy, after the
+  # chart's own app configuration. Write the full `php /var/www/html/occ ...`.
+  commands: []
+  #   - php /var/www/html/occ config:app:set --no-interaction drawio DrawioUrl --value=https://drawio.example.com
+  #   - php /var/www/html/occ config:app:set --no-interaction integration_foo api_key --value="${FOO_API_KEY}"
+  # -- Env for the commands above. Standard EnvVar shape, so secretKeyRef,
+  # configMapKeyRef, fieldRef etc. all work. Use secretKeyRef for secrets and
+  # configMapKeyRef for non-secret config — neither lands in the manifest.
+  # A plaintext `value:` is allowed (quick non-secret flags) but emits a
+  # NOTES.txt warning, because plaintext leaks into the rendered manifest,
+  # `kubectl describe job`, and the container's process args.
+  extraEnv: []
+  #   - name: FOO_API_KEY
+  #     valueFrom: { secretKeyRef: { name: foo-secrets, key: api-key } }
+  #   - name: FOO_REGION
+  #     valueFrom: { configMapKeyRef: { name: foo-config, key: region } }
+
+# -- Outbound email (SMTP). Disabled by default. All mail config renders into a
+# single mail.config.php via the nc-secrets path. Under config_is_read_only the
+# admin "Email server" UI is greyed out (expected); the "Send test email" button
+# still works after the admin user has a personal email address configured.
+mail:
+  # -- Enable outbound SMTP. When false, mail.config.php is an empty no-op.
+  enabled: false
+  # -- Always 'smtp' (the image ships no local MTA). Validated to 'smtp'.
+  smtpmode: smtp
+  # -- SMTP relay host. Required when enabled.
+  host: ""
+  # -- 587 = STARTTLS (secure: ""), 465 = implicit TLS (secure: "ssl"), 25 = plain.
+  port: 587
+  # -- Transport security: "" (STARTTLS-auto / none) or "ssl" (implicit TLS).
+  # Nextcloud has NO 'tls' value (Symfony Mailer only branches on 'ssl'); validated.
+  secure: ""
+  # -- From-address LOCAL PART only; NC composes "<fromAddress>@<domain>". Must
+  # NOT contain '@' (validated) — a full email yields a broken From header.
+  fromAddress: "no-reply"
+  # -- Mail domain. Required when enabled (the hostname fallback is unreliable
+  # behind a reverse proxy and risks an unusable local-only From domain).
+  domain: ""
+  # -- Optional connection timeout (seconds). Omitted when null (NC default 10).
+  # Bump to ~30 for relays with greylisting / slow TLS handshakes.
+  timeout: null
+  # -- SMTP AUTH credentials. Secret-only (no plaintext path). Presence-driven:
+  # configure BOTH and AUTH turns on; configure NEITHER for an unauthenticated
+  # relay. Configuring exactly one is a validation error — SMTP AUTH needs a
+  # username (a missing one becomes '' and the relay rejects with 535).
+  secretKeys:
+    name:     { secretName: "", key: smtp_name }
+    password: { secretName: "", key: smtp_password }
+  # -- TLS peer verification for the relay connection.
+  tls:
+    # -- Set false for a relay with a self-signed / internal-CA cert. SECURITY:
+    # this voids transport authentication (MITM exposure) — trusted-network
+    # relays only. Applies on STARTTLS and implicit TLS alike.
+    verifyPeer: true
+  # -- Raw mail_smtpstreamoptions passthrough (escape hatch). When non-empty it
+  # WINS over tls.verifyPeer. Use for advanced TLS needs such as a custom
+  # ssl.peer_name or ssl.cafile, e.g.
+  #   { ssl: { peer_name: relay.internal } }.
+  streamOptions: {}
+
+# -- ClamAV antivirus scanning via the files_antivirus app. When enabled,
+# the chart deploys a clamd Deployment + Service and auto-configures the
+# Nextcloud app via occ. The files_antivirus app is baked into the image.
+clamav:
+  # -- Deploy ClamAV clamd daemon for upload-time virus scanning.
+  enabled: false
+  image:
+    repository: clamav/clamav
+    # -- Image tag. Mutually exclusive with `digest`.
+    tag: "1.5.3"
+    # -- Image digest (sha256:...). When set, wins over `tag`.
+    # Mutually exclusive with `tag`. _validate.tpl enforces this.
+    digest: ""
+    pullPolicy: IfNotPresent
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  resources:
+    requests: { cpu: 250m, memory: 2Gi, ephemeral-storage: 2Gi }
+    limits:   { memory: 4Gi, ephemeral-storage: 4Gi }
+  # -- Pod-level security context override. ClamAV runs as UID/GID 100
+  # (clamav), not 33 (www-data). fsGroup must match so emptyDir volumes
+  # are writable.
+  podSecurityContext:
+    runAsUser: 100
+    runAsGroup: 101
+    fsGroup: 101
+  # -- UID the ClamAV container runs as. The official Alpine image defines
+  # user clamav (100) / group clamav (101).
+  runAsUser: 100
+  runAsGroup: 101
+  # -- Maximum stream size clamd accepts (bytes). The chart syncs this to
+  # files_antivirus av_stream_max_length automatically. Acts as an effective
+  # upload size limit when av_block_unreachable is enabled.
+  streamMaxLength: 17179869184  # 16 GiB
+  # -- Block uploads when clamd cannot be reached. Disable this to keep uploads
+  # available during ClamAV outages, accepting that they will not be scanned.
+  avBlockUnreachable: true
+  freshclam:
+    # -- Enable live virus definition updates via freshclam. Set to false
+    # to use the image's pre-seeded definitions without internet access.
+    # Update definitions by pinning a newer image tag.
+    enabled: true
+  topologySpread:
+    - maxSkew: 1
+      topologyKey: kubernetes.io/hostname
+      whenUnsatisfiable: ScheduleAnyway
+  probes: {}
+  podDisruptionBudget:
+    maxUnavailable: 1
+  podAnnotations: {}
+  podLabels: {}
+  extraEnv: []
+  extraVolumes: []
+  extraVolumeMounts: []
+  extraInitContainers: []
+  extraContainers: []
+
+# -- OIDC SSO via the user_oidc app.
+userOidc:
+  # -- When true, sets allow_multiple_user_backends=0 (OIDC sole login backend).
+  # Leave false until at least one admin can log in via OIDC.
+  disableLocalLogin: false
+  # -- Enrich login ID-token claims with the OIDC userinfo response. This can
+  # supply mapped claims that the identity provider omits from its ID token.
+  enrichLoginIdTokenWithUserinfo: false
+  # -- Provider list. Identifier must match [a-zA-Z0-9_-]+; the chart
+  # interpolates it into an env-var name (OIDC_<UPPER_ID>_SECRET).
+  providers: []
+  #   - identifier: keycloak
+  #     clientId: nextcloud
+  #     clientSecret:
+  #       secretName: nextcloud-oidc
+  #       secretKey: keycloak-client-secret
+  #     discoveryUri: https://idp.example.com/realms/main/.well-known/openid-configuration
+  #     scope: "openid email profile"
+  #     mappingDisplayName: name
+  #     mappingEmail: email
+  #     mappingQuota: ""
+  #     uniqueUid: true
+
+# =============================================================================
+# Global defaults — every workload inherits unless it overrides.
+# =============================================================================
+global:
+  # -- Kubernetes cluster DNS domain. Override when the cluster uses a
+  # non-default --cluster-domain (e.g. "cluster.internal").
+  clusterDomain: cluster.local
+
+  # -- imagePullSecrets applied to every pod.
+  imagePullSecrets: []
+
+  # -- commonLabels added to every chart-managed resource's metadata.labels.
+  commonLabels: {}
+
+  # -- commonAnnotations added to every chart-managed resource's metadata.annotations.
+  commonAnnotations: {}
+
+  # -- Pod-level securityContext applied unless a workload overrides.
+  # Only fields valid at PodSpec.securityContext.
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 33
+    runAsGroup: 33
+    fsGroup: 33
+    seccompProfile:
+      type: RuntimeDefault
+
+  # -- Container-level securityContext applied to main containers unless a
+  # workload overrides.
+  containerSecurityContext:
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop: [ALL]
+    readOnlyRootFilesystem: true
+
+  # -- Default priorityClass.
+  priorityClassName: ""
+
+  # -- Default runtimeClassName (gVisor / Kata / etc.). Empty means "use
+  # cluster default RuntimeClass".
+  runtimeClassName: ""
+
+  # -- Default scheduling overrides.
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# =============================================================================
+# Workloads — shared knobs use the same names across resource kinds.
+# Deployment-only knobs (`replicas`, `strategy`, `podDisruptionBudget`) are
+# omitted from CronJob/Job subtrees unless explicitly documented.
+# Common documented fields:
+#   resources,
+#   podSecurityContext, containerSecurityContext, priorityClassName,
+#   runtimeClassName, nodeSelector, tolerations, affinity, topologySpread,
+#   podAnnotations, podLabels,
+#   extraEnv, extraVolumes, extraVolumeMounts, extraInitContainers,
+#   extraContainers
+# =============================================================================
+
+# -- Web tier (php-fpm + nginx). The chart's primary user-facing workload.
+web:
+  # -- PHP-FPM pool tuning for the web php-fpm container only. Defaults are
+  # sized for the default 10Gi PHP container memory limit: roomy shared caches,
+  # bounded worker concurrency, and predictable memory headroom.
+  fpm:
+    pm: dynamic
+    maxChildren: 12
+    startServers: 6
+    minSpareServers: 4
+    maxSpareServers: 8
+    maxRequests: 1000
+    listenBacklog: 1024
+    requestTerminateTimeout: 3700s
+    # -- Extra PHP-FPM config files mounted into /usr/local/etc/php-fpm.d for
+    # the web php-fpm container. Keys are filenames such as zzz-local.conf.
+    customConfigs: {}
+  # -- Nginx reverse-proxy sidecar configuration.
+  nginx:
+    image:
+      repository: nginxinc/nginx-unprivileged
+      # -- Image tag. Mutually exclusive with `digest`.
+      tag: "1.31.2-alpine"
+      # -- Image digest (sha256:...). When set, wins over `tag`.
+      # Mutually exclusive with `tag`. _validate.tpl enforces this.
+      digest: ""
+      pullPolicy: IfNotPresent
+    resources:
+      requests: { cpu: 100m, memory: 64Mi, ephemeral-storage: 128Mi }
+      limits:   { memory: 512Mi, ephemeral-storage: 512Mi }
+    probes: {}
+    # -- Response security headers emitted on the :8080 server block as
+    # `add_header ... always`. Secure-by-default: the five baseline headers
+    # below are ON with hardened values. Set any value to "" to omit that single
+    # header; set `enabled: false` to drop the whole block. HSTS is deliberately
+    # absent: TLS terminates upstream at Traefik and this nginx also serves plain
+    # HTTP in-cluster (Collabora, notify_push), so emitting HSTS here would be
+    # wrong on the HTTP path — set it on the edge proxy instead.
+    headers:
+      # -- Emit the baseline response security headers on the nginx :8080 server block. Set false to drop the whole block.
+      enabled: true
+      # -- `X-Content-Type-Options` header value. Set "" to omit.
+      xContentTypeOptions: "nosniff"
+      # -- `X-Robots-Tag` header value. Set "" to omit.
+      xRobotsTag: "noindex, nofollow"
+      # -- `X-Frame-Options` header value. Set "" to omit.
+      xFrameOptions: "SAMEORIGIN"
+      # -- `X-Permitted-Cross-Domain-Policies` header value. Set "" to omit.
+      xPermittedCrossDomainPolicies: "none"
+      # -- `Referrer-Policy` header value. Set "" to omit.
+      referrerPolicy: "no-referrer"
+  replicas: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 25%
+      maxUnavailable: 25%
+  resources:
+    requests: { cpu: 500m, memory: 4Gi, ephemeral-storage: 20Gi }
+    limits:   { memory: 10Gi, ephemeral-storage: 24Gi }
+  topologySpread:
+    - maxSkew: 1
+      topologyKey: kubernetes.io/hostname
+      whenUnsatisfiable: ScheduleAnyway
+  probes:
+    # Defaults are in the template; overrides land here.
+    {}
+  podDisruptionBudget:
+    maxUnavailable: 1
+  podAnnotations: {}
+  podLabels: {}
+  extraEnv: []
+  extraVolumes: []
+  extraVolumeMounts: []
+  extraInitContainers: []
+  extraContainers: []
+  nodeSelector: {}
+  tolerations: null
+  affinity: {}
+
+# -- notify_push WebSocket daemon. WebSocket fan-out via Redis pub/sub backplane.
+# When replicas is greater than 0, the apps Job auto-enables the Nextcloud
+# notify_push app and configures its base_endpoint from routing below.
+notifyPush:
+  # -- How notify_push is exposed across whichever routing flavor is enabled.
+  #   hostname (default): served on its own host (routing.host), plain "/" match,
+  #            no rewrite — behaves identically across all flavors.
+  #            base_endpoint = https://<host>.
+  #   subpath: served at <publicHost>/push; each flavor strips the /push prefix.
+  #            base_endpoint = https://<publicHost>/push.
+  # With mode: hostname but no host set yet, the chart falls back to subpath so a
+  # zero-config render stays valid; a host becomes REQUIRED once a routing flavor
+  # is enabled (see _validate.tpl).
+  routing:
+    mode: hostname
+    host: ""
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  resources:
+    requests: { cpu: 50m,  memory: 64Mi, ephemeral-storage: 64Mi }
+    limits:   { memory: 256Mi, ephemeral-storage: 256Mi }
+  topologySpread:
+    - maxSkew: 1
+      topologyKey: kubernetes.io/hostname
+      whenUnsatisfiable: ScheduleAnyway
+  probes: {}
+  podDisruptionBudget:
+    maxUnavailable: 1
+  podAnnotations: {}
+  podLabels: {}
+  extraEnv: []
+  extraVolumes: []
+  extraVolumeMounts: []
+  extraInitContainers: []
+  extraContainers: []
+  # Prometheus Operator integration. Only notify_push exposes /metrics
+  # unauthenticated; web's metrics require auth and are out of scope.
+  monitoring:
+    serviceMonitor:
+      enabled: false
+      interval: 30s
+      labels: {}
+
+# -- Nextcloud preview policy and previewgenerator queue ownership.
+previews:
+  # -- Render Nextcloud's enable_previews config key.
+  enabled: true
+
+  providers:
+    # -- Preview provider policy.
+    # nextcloudDefault: leave enabledPreviewProviders unset and use NC defaults.
+    # imaginaryOnly: use only OC\Preview\Imaginary and OC\Preview\ImaginaryPDF.
+    # custom: render previews.providers.custom exactly.
+    mode: nextcloudDefault
+    # -- Provider class list used only when mode=custom.
+    custom: []
+
+  generator:
+    # -- Queue owner for previewgenerator.
+    # backgroundJob: cron.php runs previewgenerator's app background job.
+    # dedicatedCronJob: render a separate CronJob running preview:pre-generate.
+    # disabled: do not auto-enable/configure previewgenerator.
+    mode: backgroundJob
+    # -- previewgenerator job_max_execution_time app config.
+    jobMaxExecutionTime: 300
+    # -- previewgenerator job_max_previews app config; 0 means app default/unlimited.
+    jobMaxPreviews: 0
+    # -- previewgenerator size app configs. null leaves the app config unset
+    # and uses built-in defaults; [] renders an empty string and skips that
+    # preview type; non-empty arrays render as space-separated values. Sizes
+    # must be powers of 4 and at least 64; validation rejects invalid sizes.
+    sizes:
+      square: null
+      fillWidthHeight: null
+      coverWidthHeight: null
+      width: null
+      height: null
+
+# -- Imaginary image-preview service (optional).
+imaginary:
+  enabled: false
+  image:
+    repository: ghcr.io/nextcloud-releases/aio-imaginary
+    tag: "20260527_140826"
+    # -- Image digest (sha256:...). When set, rendered manifests use repository@digest.
+    digest: ""
+    pullPolicy: IfNotPresent
+  # -- UID/GID the imaginary container runs as. The AIO image declares USER
+  # 65534; keep it explicit so pod-level www-data defaults do not change it.
+  runAsUser: 65534
+  # -- Extra Imaginary server arguments. The default AIO entrypoint already
+  # sets -return-size, -max-allowed-resolution, and listens on PORT=9000.
+  # Use this for custom flags or when replacing the image.
+  args: []
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 25%
+      maxUnavailable: 25%
+  resources:
+    requests: { cpu: 250m, memory: 256Mi, ephemeral-storage: 1Gi }
+    limits:   { memory: 1Gi, ephemeral-storage: 2Gi }
+  topologySpread:
+    - maxSkew: 1
+      topologyKey: kubernetes.io/hostname
+      whenUnsatisfiable: ScheduleAnyway
+  probes: {}
+  podDisruptionBudget:
+    maxUnavailable: 1
+  podAnnotations: {}
+  podLabels: {}
+  extraEnv: []
+  extraVolumes: []
+  extraVolumeMounts: []
+  extraInitContainers: []
+  extraContainers: []
+
+# -- Dedicated preview pre-generation CronJob. Used only when
+# previews.generator.mode=dedicatedCronJob.
+preview:
+  # -- Cron schedule for the dedicated previewgenerator runner.
+  schedule: "*/10 * * * *"
+  # -- Forbid overlapping pre-generation runs; previewgenerator processes one
+  # shared queue and overlapping jobs waste work.
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  # -- Number of retries for one preview pre-generation Job before Kubernetes
+  # marks it failed. Defaults to zero so a stuck batch does not immediately
+  # start duplicate expensive image work.
+  backoffLimit: 0
+  activeDeadlineSeconds: 600
+  resources:
+    requests: { cpu: 250m, memory: 512Mi, ephemeral-storage: 2Gi }
+    limits:   { memory: 2Gi, ephemeral-storage: 20Gi }
+  # CronJobs deliberately omit Deployment-only knobs: no replicas, strategy,
+  # probes, or podDisruptionBudget because this is scheduled Job work.
+  podSecurityContext: null
+  containerSecurityContext: null
+  priorityClassName: null
+  runtimeClassName: null
+  nodeSelector: null
+  tolerations: null
+  affinity: null
+  topologySpread: []
+  podAnnotations: {}
+  podLabels: {}
+  extraEnv: []
+  extraVolumes: []
+  extraVolumeMounts: []
+  extraInitContainers: []
+  extraContainers: []
+
+# -- Cron CronJob.
+cron:
+  # -- Cron schedule.
+  schedule: "*/5 * * * *"
+  resources:
+    requests: { cpu: 100m, memory: 512Mi, ephemeral-storage: 1Gi }
+    limits:   { memory: 2Gi, ephemeral-storage: 5Gi }
+  # CronJobs deliberately omit Deployment-only knobs: no replicas, strategy,
+  # probes, or podDisruptionBudget because this is scheduled Job work.
+  podSecurityContext: null
+  containerSecurityContext: null
+  priorityClassName: null
+  runtimeClassName: null
+  nodeSelector: null
+  tolerations: null
+  affinity: null
+  topologySpread: []
+  podAnnotations: {}
+  podLabels: {}
+  extraEnv: []
+  extraVolumes: []
+  extraVolumeMounts: []
+  extraInitContainers: []
+  extraContainers: []
+
+# -- Lifecycle and hook Job tuning.
+jobs:
+  # Jobs deliberately omit Deployment-only knobs: no replicas, strategy, probes,
+  # or podDisruptionBudget because hook Jobs are one-shot orchestration work.
+
+  lifecycle:
+    # -- Worst case: first install, pod drain, cron drain, and occ upgrade on a
+    # large instance. On multi-million-row oc_filecache instances, bump to 7200.
+    activeDeadlineSeconds: 3600
+    resources:
+      requests: { cpu: 250m, memory: 512Mi, ephemeral-storage: 1Gi }
+      limits:   { memory: 2Gi, ephemeral-storage: 5Gi }
+    podSecurityContext: null
+    containerSecurityContext: null
+    priorityClassName: null
+    runtimeClassName: null
+    nodeSelector: null
+    tolerations: null
+    affinity: null
+    topologySpread: []
+    podAnnotations: {}
+    podLabels: {}
+    extraEnv: []
+    extraVolumes: []
+    extraVolumeMounts: []
+    extraInitContainers: []
+    extraContainers: []
+
+  upgrade:
+    # -- Max seconds to wait for an active cron or dedicated preview Job pod to
+    # finish during lifecycle orchestration. The lifecycle Job's own
+    # activeDeadlineSeconds can cap runtime before this drain timeout.
+    cronDrainTimeoutSeconds: 300
+    rbac:
+      # -- Render the chart-owned Role and RoleBinding used by the lifecycle
+      # Job's installed-system upgrade orchestrator.
+      # Disable to provide a complete custom Role and RoleBinding through
+      # extraManifests; bind them to the chart-owned *-upgrade ServiceAccount.
+      create: true
+
+  apps:
+    # -- Worst case: app enable/disable across a large app set.
+    activeDeadlineSeconds: 600
+    resources:
+      requests: { cpu: 250m, memory: 512Mi, ephemeral-storage: 1Gi }
+      limits:   { memory: 2Gi, ephemeral-storage: 5Gi }
+    podSecurityContext: null
+    containerSecurityContext: null
+    priorityClassName: null
+    runtimeClassName: null
+    nodeSelector: null
+    tolerations: null
+    affinity: null
+    topologySpread: []
+    podAnnotations: {}
+    podLabels: {}
+    extraEnv: []
+    extraVolumes: []
+    extraVolumeMounts: []
+    extraInitContainers: []
+    extraContainers: []
+
+  # -- Post-upgrade Job tuning.
+  postUpgrade:
+    # -- Worst case: db:add-missing-* + repair --include-expensive. The mimetype
+    # repair scans the whole oc_filecache and runs for hours on large instances
+    # (nextcloud/server#48698), so the default is 2h rather than the 30m the
+    # other Jobs use.
+    activeDeadlineSeconds: 7200
+    # -- Run `maintenance:repair --include-expensive` after the db:add-missing-*
+    # trio. Idempotent, online-safe, single-pod; performs the mimetype migration
+    # the admin overview defers at upgrade time. Disable only to run it in a
+    # dedicated maintenance window on very large instances — when off, the
+    # mimetype warning persists in the admin overview until run manually.
+    repairExpensive: true
+    resources:
+      requests: { cpu: 250m, memory: 512Mi, ephemeral-storage: 1Gi }
+      limits:   { memory: 2Gi, ephemeral-storage: 5Gi }
+    podSecurityContext: null
+    containerSecurityContext: null
+    priorityClassName: null
+    runtimeClassName: null
+    nodeSelector: null
+    tolerations: null
+    affinity: null
+    topologySpread: []
+    podAnnotations: {}
+    podLabels: {}
+    extraEnv: []
+    extraVolumes: []
+    extraVolumeMounts: []
+    extraInitContainers: []
+    extraContainers: []
+
+# -- ServiceAccount.
+serviceAccount:
+  create: true
+  name: ""
+  automountServiceAccountToken: false
+
+# -- Nextcloud Exporter metrics (https://github.com/xperimental/nextcloud-exporter).
+# Deploys a single-replica Deployment that scrapes Nextcloud's serverinfo OCS
+# API and exposes Prometheus metrics. Cluster-wide data — one replica is correct.
+metrics:
+  enabled: false
+  image:
+    repository: ghcr.io/xperimental/nextcloud-exporter
+    tag: "0.9.1"
+    # -- Image digest (sha256:...). When set, wins over `tag`.
+    digest: ""
+    pullPolicy: IfNotPresent
+  # -- UID/GID for the exporter container. Upstream image runs as nobody (65534).
+  runAsUser: 65534
+  replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  resources:
+    requests: { cpu: 10m, memory: 32Mi, ephemeral-storage: 64Mi }
+    limits:   { memory: 64Mi, ephemeral-storage: 256Mi }
+  # -- Override the Nextcloud URL the exporter queries. Default: auto-derived
+  # from the web Service's internal DNS name (http://<release>-nextcloud-web:80).
+  nextcloudUrl: ""
+  # -- Enable app-count metrics. Triggers outbound HTTPS to apps.nextcloud.com
+  # on each scrape.
+  infoApps: false
+  # -- Enable server-update-available metric. Triggers outbound HTTPS check.
+  # Irrelevant for container-pinned deployments.
+  infoUpdate: false
+  # -- Singleton exporter — topology spread and PDB are present for workload
+  # shape consistency but intentionally empty. Multiple replicas would produce
+  # duplicate scrapes of the cluster-wide serverinfo API.
+  topologySpread: []
+  probes: {}
+  podDisruptionBudget: {}
+  podAnnotations: {}
+  podLabels: {}
+  extraEnv: []
+  extraVolumes: []
+  extraVolumeMounts: []
+  extraInitContainers: []
+  extraContainers: []
+  nodeSelector: null
+  tolerations: null
+  affinity: null
+  # -- ServiceMonitor for Prometheus Operator scrape configuration.
+  serviceMonitor:
+    enabled: false
+    # -- Scrape interval. 90s is recommended to reduce Nextcloud API load.
+    interval: 90s
+    # -- Scrape timeout. Serverinfo API calls can be slow on large instances.
+    scrapeTimeout: ""
+    # -- Additional labels (e.g. for Prometheus Operator's serviceMonitorSelector).
+    labels: {}
+    # -- Override namespace for the ServiceMonitor resource.
+    namespace: ""
+    # -- Relabelings applied before scraping.
+    relabelings: []
+    # -- Metric relabelings applied after scraping.
+    metricRelabelings: []
+  # -- PrometheusRule for alerting.
+  prometheusRule:
+    enabled: false
+    # -- Additional labels for the PrometheusRule resource.
+    labels: {}
+    builtinAlerts:
+      nextcloudUpdateWarning:
+        enabled: true
+        severity: warning
+        for: 24h
+      nextcloudScrapeErrors:
+        enabled: true
+        severity: critical
+        for: 5m
+        # -- Rate threshold (0.0–1.0) of failed scrapes to trigger alert.
+        threshold: 0.5
+    # -- Additional rules appended verbatim. Each item is a complete rule spec.
+    additionalRules: []
+  # -- Grafana dashboard ConfigMap for sidecar auto-discovery.
+  grafanaDashboard:
+    enabled: false
+    # -- Labels applied to the ConfigMap. kube-prometheus-stack sidecar matches
+    # on `grafana_dashboard: "1"` by default. Override for VictoriaMetrics or
+    # to add `grafana_folder`.
+    labels:
+      grafana_dashboard: "1"
+    # -- Override namespace for cross-namespace sidecar discovery.
+    namespace: ""

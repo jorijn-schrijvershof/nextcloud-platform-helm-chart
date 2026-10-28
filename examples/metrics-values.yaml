@@ -1,0 +1,16 @@
+# Metrics overlay using the NC32 serverinfo exporter path.
+# The token Secret must already exist and contain an NC-Token for serverinfo.
+
+serverinfo:
+  tokenSecret:
+    secretName: nc-serverinfo
+    key: token
+
+metrics:
+  enabled: true
+  serviceMonitor:
+    enabled: true
+    labels:
+      release: kube-prometheus-stack
+  grafanaDashboard:
+    enabled: true

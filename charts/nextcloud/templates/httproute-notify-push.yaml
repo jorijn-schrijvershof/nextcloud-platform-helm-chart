@@ -1,0 +1,39 @@
+{{- if .Values.routing.gateway.enabled }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ include "nextcloud.componentName" (dict "Root" . "Component" "notify-push") }}
+  labels:
+    {{- include "nextcloud.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/component: notify-push
+    {{- with .Values.routing.gateway.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- with .Values.routing.gateway.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  parentRefs:
+    - name: {{ .Values.routing.gateway.name }}
+      namespace: {{ .Values.routing.gateway.namespace }}
+      {{- with .Values.routing.gateway.sectionName }}
+      sectionName: {{ . }}
+      {{- end }}
+  hostnames:
+    - {{ include "nextcloud.notifyPushHost" . | quote }}
+  rules:
+    - matches:
+        - path: { type: PathPrefix, value: {{ include "nextcloud.notifyPushPathPrefix" . }} }
+      {{- if eq (include "nextcloud.notifyPushPathPrefix" .) "/push" }}
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplacePrefixMatch
+              replacePrefixMatch: /
+      {{- end }}
+      backendRefs:
+        - name: {{ include "nextcloud.componentName" (dict "Root" . "Component" "notify-push") }}
+          port: {{ include "nextcloud.componentPort" (dict "Component" "notify-push") }}
+{{- end }}

@@ -1,0 +1,6 @@
+# ClamAV overlay. Use a mirrored/pinned image in production.
+
+clamav:
+  enabled: true
+  freshclam:
+    enabled: false

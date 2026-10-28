@@ -1,0 +1,145 @@
+suite: objectstore-ssec
+release:
+  name: testrelease
+  namespace: nextcloud
+templates:
+  - deployment-web.yaml
+  - configmap-config.yaml
+  - configmap-rendered-config.yaml
+  - configmap-nginx.yaml
+  - configmap-php-ini.yaml
+  - cronjob-cron.yaml
+  - job-lifecycle.yaml
+  - deployment-notify-push.yaml
+  - deployment-imaginary.yaml
+  - job-post-upgrade.yaml
+values:
+  - ../ci/values-minimal.yaml
+tests:
+  # -- Validation --
+
+  - it: fails when sseC.enabled is true but secretKeys.key.secretName is empty
+    template: deployment-web.yaml
+    set:
+      objectStore.sseC.enabled: true
+      # empty secretName triggers the per-value completeness check in _validate.tpl
+      objectStore.sseC.secretKeys.key.secretName: ""
+      objectStore.sseC.secretKeys.key.key: sse_c_key
+    asserts:
+      - failedTemplate:
+          errorMessage: "nextcloud: objectStore.sseC.enabled is true but objectStore.sseC.secretKeys.key is incomplete (needs secretName and key)."
+
+  - it: succeeds when sseC.enabled is true and secretKeys.key is complete
+    template: deployment-web.yaml
+    set:
+      objectStore.sseC.enabled: true
+      objectStore.sseC.secretKeys.key.secretName: my-ssec
+      objectStore.sseC.secretKeys.key.key: sse_c_key
+    asserts:
+      - isKind:
+          of: Deployment
+
+  - it: does not fail when sseC.enabled is false (default)
+    template: deployment-web.yaml
+    asserts:
+      - isKind:
+          of: Deployment
+
+  # -- Projected volume wiring --
+
+  - it: nc-secrets projected volume gains the sseC source (my-ssec) when enabled
+    template: deployment-web.yaml
+    set:
+      objectStore.sseC.enabled: true
+      objectStore.sseC.secretKeys.key.secretName: my-ssec
+      objectStore.sseC.secretKeys.key.key: sse_c_key
+    asserts:
+      # The sseC record is added only when enabled; my-ssec sorts first.
+      # Asserting the full volume proves the source + item/path are wired, not
+      # merely that the (always-present) nc-secrets volume exists.
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: nc-secrets
+            projected:
+              defaultMode: 288
+              sources:
+                - secret:
+                    name: my-ssec
+                    items:
+                      - { key: sse_c_key, path: sseC/key }
+                - secret:
+                    name: nc-admin
+                    items:
+                      - { key: username, path: admin/username }
+                      - { key: password, path: admin/password }
+                - secret:
+                    name: nc-db
+                    items:
+                      - { key: host, path: db/host }
+                      - { key: port, path: db/port }
+                      - { key: dbname, path: db/name }
+                      - { key: username, path: db/user }
+                      - { key: password, path: db/password }
+                - secret:
+                    name: nc-instance
+                    items:
+                      - { key: instanceid, path: instance/instanceid }
+                      - { key: passwordsalt, path: instance/passwordsalt }
+                      - { key: secret, path: instance/secret }
+                - secret:
+                    name: nc-redis
+                    items:
+                      - { key: host, path: redis/host }
+                      - { key: port, path: redis/port }
+                      - { key: password, path: redis/password }
+                - secret:
+                    name: nc-s3
+                    items:
+                      - { key: endpoint, path: s3/endpoint }
+                      - { key: bucket, path: s3/bucket }
+                      - { key: region, path: s3/region }
+                      - { key: key, path: s3/key }
+                      - { key: secret, path: s3/secret }
+  # The disabled-state absence of a sseC source is covered by secret_volume_test
+  # (which renders with sseC off and asserts the full volume has no sseC source).
+
+  # -- config.php template rendering --
+
+  - it: renders file_get_contents('/nc-secrets/sseC/key') when enabled
+    template: configmap-rendered-config.yaml
+    set:
+      objectStore.sseC.enabled: true
+      objectStore.sseC.secretKeys.key.secretName: my-ssec
+      objectStore.sseC.secretKeys.key.key: sse_c_key
+    asserts:
+      - matchRegex:
+          path: data["s3.config.php.tpl"]
+          pattern: "file_get_contents\\('/nc-secrets/sseC/key'\\)"
+
+  - it: omits the sse_c_key PHP line when disabled (default)
+    template: configmap-rendered-config.yaml
+    asserts:
+      - notMatchRegex:
+          path: data["s3.config.php.tpl"]
+          pattern: sse_c_key
+
+  # -- render.sh no longer uses envsubst for sseC (reads file directly) --
+
+  - it: render.sh does not list NC_S3_SSE_C_KEY in the envsubst allow-list when enabled
+    template: configmap-rendered-config.yaml
+    set:
+      objectStore.sseC.enabled: true
+      objectStore.sseC.secretKeys.key.secretName: my-ssec
+      objectStore.sseC.secretKeys.key.key: sse_c_key
+    asserts:
+      - notMatchRegex:
+          path: data["render.sh"]
+          pattern: "NC_S3_SSE_C_KEY"
+
+  - it: render.sh does not list NC_S3_SSE_C_KEY when disabled (default)
+    template: configmap-rendered-config.yaml
+    asserts:
+      - notMatchRegex:
+          path: data["render.sh"]
+          pattern: "NC_S3_SSE_C_KEY"

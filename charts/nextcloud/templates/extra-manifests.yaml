@@ -1,0 +1,7 @@
+{{- /* Generic passthrough. Each entry is a string rendered with `tpl` against
+       the root context, so it may use chart helpers / .Release.*. The `---`
+       lives inside the range so an empty list yields zero documents. */ -}}
+{{- range $manifest := .Values.extraManifests }}
+---
+{{- tpl $manifest $ }}
+{{- end }}

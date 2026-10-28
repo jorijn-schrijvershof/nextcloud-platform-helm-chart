@@ -1,0 +1,28 @@
+{{- if .Values.clamav.enabled -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "nextcloud.componentName" (dict "Root" . "Component" "clamav") }}-config
+  labels:
+    {{- include "nextcloud.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/component: clamav
+  {{- with include "nextcloud.commonAnnotations" . }}
+  annotations:
+    {{- . | nindent 4 }}
+  {{- end }}
+data:
+  clamd.conf: |
+    Foreground yes
+    LocalSocket /tmp/clamd.sock
+    TCPSocket 3310
+    TCPAddr 0.0.0.0
+    StreamMaxLength {{ .Values.clamav.streamMaxLength | int64 }}
+    DatabaseDirectory /var/lib/clamav
+    ConcurrentDatabaseReload yes
+  freshclam.conf: |
+    Foreground yes
+    NotifyClamd /etc/clamav/clamd.conf
+    DatabaseDirectory /var/lib/clamav
+    Checks 6
+    DatabaseMirror database.clamav.net
+{{- end -}}

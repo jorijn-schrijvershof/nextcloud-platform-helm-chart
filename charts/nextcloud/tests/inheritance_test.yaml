@@ -1,0 +1,298 @@
+suite: inheritance — global → workload override behaviour
+release:
+  name: testrelease
+  namespace: nextcloud
+values:
+  - ../ci/values-minimal.yaml
+tests:
+  - it: workload inherits global.priorityClassName when unset
+    set:
+      global.priorityClassName: app-default
+    template: deployment-web.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.priorityClassName
+          value: app-default
+
+  - it: global.priorityClassName applies across workloads
+    set:
+      global.priorityClassName: app-default
+    template: deployment-notify-push.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.priorityClassName
+          value: app-default
+
+  - it: workload inherits global.nodeSelector when not set locally
+    set:
+      global.nodeSelector:
+        workload-class: standard
+    template: deployment-web.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.nodeSelector["workload-class"]
+          value: standard
+
+  - it: workload inherits global.tolerations when not set locally
+    set:
+      global.tolerations:
+        - key: dedicated
+          operator: Exists
+    template: deployment-web.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.tolerations
+          content:
+            key: dedicated
+            operator: Exists
+
+  - it: global.nodeSelector propagates to cron workload
+    set:
+      global.nodeSelector:
+        workload-class: standard
+    template: cronjob-cron.yaml
+    asserts:
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.nodeSelector["workload-class"]
+          value: standard
+
+  - it: global priority/runtime scheduling propagates to cron workload
+    set:
+      global.priorityClassName: app-default
+      global.runtimeClassName: runsc
+    template: cronjob-cron.yaml
+    asserts:
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.priorityClassName
+          value: app-default
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.runtimeClassName
+          value: runsc
+
+  - it: global.commonLabels appear on web Deployment
+    set:
+      global.commonLabels:
+        team: platform
+    template: deployment-web.yaml
+    asserts:
+      - equal:
+          path: metadata.labels.team
+          value: platform
+
+  - it: global.commonAnnotations appear on web Deployment
+    set:
+      global.commonAnnotations:
+        sumologic.com/exclude: "true"
+    template: deployment-web.yaml
+    asserts:
+      - equal:
+          path: metadata.annotations["sumologic.com/exclude"]
+          value: "true"
+
+  - it: workload override wins over global.priorityClassName
+    set:
+      global.priorityClassName: app-default
+      web.priorityClassName: web-special
+    template: deployment-web.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.priorityClassName
+          value: web-special
+
+  - it: workload nodeSelector overrides global
+    set:
+      global.nodeSelector:
+        workload-class: standard
+      web.nodeSelector:
+        workload-class: high-mem
+    template: deployment-web.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.nodeSelector["workload-class"]
+          value: high-mem
+
+  - it: clamav inherits global.priorityClassName when unset
+    set:
+      global.priorityClassName: app-default
+      clamav.enabled: true
+    template: deployment-clamav.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.priorityClassName
+          value: app-default
+
+  - it: clamav workload override wins over global.priorityClassName
+    set:
+      global.priorityClassName: app-default
+      clamav.enabled: true
+      clamav.priorityClassName: clamav-special
+    template: deployment-clamav.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.priorityClassName
+          value: clamav-special
+
+  - it: clamav inherits global.nodeSelector
+    set:
+      global.nodeSelector:
+        workload-class: standard
+      clamav.enabled: true
+    template: deployment-clamav.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.nodeSelector["workload-class"]
+          value: standard
+
+  - it: clamav inherits global.runtimeClassName
+    set:
+      global.runtimeClassName: runsc
+      clamav.enabled: true
+    template: deployment-clamav.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.runtimeClassName
+          value: runsc
+
+  - it: global.nodeSelector propagates to metrics workload
+    set:
+      metrics.enabled: true
+      # per-value shape: {secretName, key}
+      serverinfo.tokenSecret.secretName: nc-serverinfo
+      serverinfo.tokenSecret.key: token
+      global.nodeSelector:
+        workload-class: standard
+    template: deployment-metrics.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.nodeSelector["workload-class"]
+          value: standard
+
+  - it: global priority/runtime scheduling propagates to metrics workload
+    set:
+      metrics.enabled: true
+      serverinfo.tokenSecret.secretName: nc-serverinfo
+      serverinfo.tokenSecret.key: token
+      global.priorityClassName: app-default
+      global.runtimeClassName: runsc
+    template: deployment-metrics.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.priorityClassName
+          value: app-default
+      - equal:
+          path: spec.template.spec.runtimeClassName
+          value: runsc
+
+  - it: global scheduling propagates to dedicated preview CronJob
+    set:
+      previews.generator.mode: dedicatedCronJob
+      global.priorityClassName: app-default
+      global.runtimeClassName: runsc
+      global.nodeSelector:
+        workload-class: standard
+    template: cronjob-preview.yaml
+    asserts:
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.priorityClassName
+          value: app-default
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.runtimeClassName
+          value: runsc
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.nodeSelector["workload-class"]
+          value: standard
+
+  - it: global scheduling propagates to lifecycle Job
+    set:
+      global.priorityClassName: app-default
+      global.runtimeClassName: runsc
+      global.nodeSelector:
+        workload-class: standard
+    template: job-lifecycle.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.priorityClassName
+          value: app-default
+      - equal:
+          path: spec.template.spec.runtimeClassName
+          value: runsc
+      - equal:
+          path: spec.template.spec.nodeSelector["workload-class"]
+          value: standard
+
+  - it: lifecycle Job workload override wins over global scheduling
+    set:
+      global.priorityClassName: app-default
+      global.runtimeClassName: runsc
+      global.nodeSelector:
+        workload-class: standard
+      jobs.lifecycle.priorityClassName: lifecycle-special
+      jobs.lifecycle.runtimeClassName: kata
+      jobs.lifecycle.nodeSelector:
+        workload-class: lifecycle
+    template: job-lifecycle.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.priorityClassName
+          value: lifecycle-special
+      - equal:
+          path: spec.template.spec.runtimeClassName
+          value: kata
+      - equal:
+          path: spec.template.spec.nodeSelector["workload-class"]
+          value: lifecycle
+
+  - it: lifecycle Job explicit empty scheduling overrides suppress global scheduling
+    set:
+      global.priorityClassName: app-default
+      global.runtimeClassName: runsc
+      global.tolerations:
+        - key: dedicated
+          operator: Exists
+      jobs.lifecycle.priorityClassName: ""
+      jobs.lifecycle.runtimeClassName: ""
+      jobs.lifecycle.tolerations: []
+    template: job-lifecycle.yaml
+    asserts:
+      - isNull:
+          path: spec.template.spec.priorityClassName
+      - isNull:
+          path: spec.template.spec.runtimeClassName
+      - isNull:
+          path: spec.template.spec.tolerations
+
+  - it: global scheduling propagates to apps Job
+    set:
+      global.priorityClassName: app-default
+      global.runtimeClassName: runsc
+      global.nodeSelector:
+        workload-class: standard
+    template: job-apps.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.priorityClassName
+          value: app-default
+      - equal:
+          path: spec.template.spec.runtimeClassName
+          value: runsc
+      - equal:
+          path: spec.template.spec.nodeSelector["workload-class"]
+          value: standard
+
+  - it: global scheduling propagates to post-upgrade Job
+    set:
+      global.priorityClassName: app-default
+      global.runtimeClassName: runsc
+      global.nodeSelector:
+        workload-class: standard
+    template: job-post-upgrade.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.priorityClassName
+          value: app-default
+      - equal:
+          path: spec.template.spec.runtimeClassName
+          value: runsc
+      - equal:
+          path: spec.template.spec.nodeSelector["workload-class"]
+          value: standard

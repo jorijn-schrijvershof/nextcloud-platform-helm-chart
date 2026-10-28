@@ -1,0 +1,43 @@
+{{- /* Intentional: no metrics.enabled guard. Users may deploy an external
+       exporter and still want in-chart alert rules. The builtin alerts
+       reference metrics that only exist when an exporter is running — they
+       will stay in "pending" state harmlessly if no exporter scrapes. */ -}}
+{{- if .Values.metrics.prometheusRule.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "nextcloud.componentName" (dict "Root" . "Component" "metrics") }}
+  labels:
+    {{- include "nextcloud.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/component: metrics
+    {{- with .Values.metrics.prometheusRule.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: nextcloud.rules
+      rules:
+        {{- if and .Values.metrics.prometheusRule.builtinAlerts.nextcloudUpdateWarning.enabled .Values.metrics.infoUpdate }}
+        - alert: NextcloudUpdateWarning
+          expr: nextcloud_system_update_available > 0
+          for: {{ .Values.metrics.prometheusRule.builtinAlerts.nextcloudUpdateWarning.for }}
+          labels:
+            severity: {{ .Values.metrics.prometheusRule.builtinAlerts.nextcloudUpdateWarning.severity }}
+          annotations:
+            summary: "Nextcloud update available"
+            description: "A Nextcloud server update has been available for more than {{ .Values.metrics.prometheusRule.builtinAlerts.nextcloudUpdateWarning.for }}."
+        {{- end }}
+        {{- if .Values.metrics.prometheusRule.builtinAlerts.nextcloudScrapeErrors.enabled }}
+        - alert: NextcloudScrapeErrorsCritical
+          expr: rate(nextcloud_scrape_errors_total[5m]) > {{ .Values.metrics.prometheusRule.builtinAlerts.nextcloudScrapeErrors.threshold }}
+          for: {{ .Values.metrics.prometheusRule.builtinAlerts.nextcloudScrapeErrors.for }}
+          labels:
+            severity: {{ .Values.metrics.prometheusRule.builtinAlerts.nextcloudScrapeErrors.severity }}
+          annotations:
+            summary: "Nextcloud exporter scrape errors"
+            description: "Nextcloud exporter scrape error rate exceeds {{ .Values.metrics.prometheusRule.builtinAlerts.nextcloudScrapeErrors.threshold }} for more than {{ .Values.metrics.prometheusRule.builtinAlerts.nextcloudScrapeErrors.for }}."
+        {{- end }}
+        {{- with .Values.metrics.prometheusRule.additionalRules }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+{{- end }}

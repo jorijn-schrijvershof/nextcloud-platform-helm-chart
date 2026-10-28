@@ -1,0 +1,241 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "nextcloud.fullname" . }}-rendered-config
+  labels:
+    {{- include "nextcloud.commonLabels" . | nindent 4 }}
+  {{- if .Values.gitops.argocd.enabled }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "-20"
+  {{- end }}
+data:
+  # Each snippet merges into $CONFIG rather than reassigning it. Reassignment
+  # via `$CONFIG = [...]` would clobber every previously loaded key — Nextcloud
+  # walks /var/www/html/config/*.config.php in alphabetical order and threads
+  # $CONFIG through each include, so a single reassignment drops everything.
+  database.config.php.tpl: |
+    <?php
+    $CONFIG = array_merge($CONFIG ?? [], [
+      'dbtype'        => 'pgsql',
+      'dbhost'        => trim(file_get_contents('/nc-secrets/db/host')) . ':' . trim(file_get_contents('/nc-secrets/db/port')),
+      'dbname'        => trim(file_get_contents('/nc-secrets/db/name')),
+      'dbuser'        => trim(file_get_contents('/nc-secrets/db/user')),
+      'dbpassword'    => trim(file_get_contents('/nc-secrets/db/password')),
+      'dbtableprefix' => 'oc_',
+      'dbpersistent'  => false,
+    ]);
+
+  cache.config.php.tpl: |
+    <?php
+    // APCu is the pod-local cache recommended by Nextcloud for clustered
+    // deployments. Redis remains shared state for distributed cache, file
+    // locking, and PHP sessions.
+    {{ if .Values.redis.tls.enabled }}
+    $ncRedisHost = trim(file_get_contents('/nc-secrets/redis/host'));
+    $ncRedisHost = match (true) {
+      str_starts_with($ncRedisHost, 'redis://') => substr($ncRedisHost, strlen('redis://')),
+      str_starts_with($ncRedisHost, 'rediss://') => substr($ncRedisHost, strlen('rediss://')),
+      str_starts_with($ncRedisHost, 'tls://') => substr($ncRedisHost, strlen('tls://')),
+      default => $ncRedisHost,
+    };
+    $ncRedisHost = 'tls://' . $ncRedisHost;
+    {{ end }}
+    $CONFIG = array_merge($CONFIG ?? [], [
+      'memcache.local'       => '\\OC\\Memcache\\APCu',
+      'memcache.distributed' => '\\OC\\Memcache\\Redis',
+      'memcache.locking'     => '\\OC\\Memcache\\Redis',
+      'filelocking.enabled'  => true,
+      'redis' => [
+        {{ if .Values.redis.tls.enabled }}
+        'host'         => $ncRedisHost,
+        {{ else }}
+        'host'         => trim(file_get_contents('/nc-secrets/redis/host')),
+        {{ end }}
+        'port'         => (int) trim(file_get_contents('/nc-secrets/redis/port')),
+        'password'     => trim(file_get_contents('/nc-secrets/redis/password')),
+        'timeout'      => 1.5,
+        'read_timeout' => 1.5,
+        'dbindex'      => 0,
+        {{ if .Values.redis.tls.enabled }}
+        'ssl_context' => [
+          'cafile' => '{{ include "nextcloud.systemCaBundlePath" . }}',
+          'verify_peer' => true,
+          'verify_peer_name' => true,
+        ],
+        {{ end }}
+      ],
+    ]);
+
+  s3.config.php.tpl: |
+    <?php
+    // A bare hostname with no scheme (e.g. "minio.svc") parses into ['path'],
+    // not ['host'], so 'host' falls back to the raw string and the port
+    // defaults to 80 — include a scheme or "host:port" to get a non-80 port.
+    $ncS3Ep = trim(file_get_contents('/nc-secrets/s3/endpoint'));
+    $ncS3 = parse_url($ncS3Ep);
+    $ncS3Scheme = $ncS3['scheme'] ?? 'http';
+    $CONFIG = array_merge($CONFIG ?? [], [
+      'objectstore' => [
+        'class' => 'OC\\Files\\ObjectStore\\S3',
+        'arguments' => [
+          'bucket'   => trim(file_get_contents('/nc-secrets/s3/bucket')),
+          'autocreate' => false,
+          'key'      => trim(file_get_contents('/nc-secrets/s3/key')),
+          'secret'   => trim(file_get_contents('/nc-secrets/s3/secret')),
+          'hostname' => $ncS3['host'] ?? $ncS3Ep,
+          'port'     => (int) ($ncS3['port'] ?? ($ncS3Scheme === 'https' ? 443 : 80)),
+          'use_ssl'  => $ncS3Scheme === 'https',
+          'use_path_style' => {{ .Values.objectStore.usePathStyle }},
+          'use_nextcloud_bundle' => true,
+          'region'   => trim(file_get_contents('/nc-secrets/s3/region')),
+          {{- if .Values.objectStore.sseC.enabled }}
+          'sse_c_key' => trim(file_get_contents('/nc-secrets/sseC/key')),
+          {{- end }}
+        ],
+      ],
+    ]);
+
+  instance.config.php.tpl: |
+    <?php
+    $CONFIG = array_merge($CONFIG ?? [], [
+      'instanceid'   => trim(file_get_contents('/nc-secrets/instance/instanceid')),
+      'passwordsalt' => trim(file_get_contents('/nc-secrets/instance/passwordsalt')),
+      'secret'       => trim(file_get_contents('/nc-secrets/instance/secret')),
+    ]);
+
+  mail.config.php.tpl: |
+    <?php
+    {{- if .Values.mail.enabled }}
+    // Mail config lives entirely in the rendered configmap (one always-present
+    // file, conditional body) because configVolumeMounts uses explicit subPath
+    // mounts — a conditionally-absent key would CreateContainerConfigError the
+    // pod. Secret credentials reach config via the nc-secrets projected volume.
+    {{- $authName := .Values.mail.secretKeys.name.secretName }}
+    {{- $authPass := .Values.mail.secretKeys.password.secretName }}
+    $CONFIG = array_merge($CONFIG ?? [], [
+      'mail_smtpmode'     => 'smtp',
+      'mail_smtphost'     => '{{ .Values.mail.host        | replace "\\" "\\\\" | replace "'" "\\'" }}',
+      'mail_smtpport'     => {{ .Values.mail.port | int }},
+      // secure is enum-constrained to ''/'ssl' by the values.schema.json enum,
+      // so it cannot break out of this string literal — no quote-escaping needed.
+      'mail_smtpsecure'   => '{{ .Values.mail.secure }}',
+      'mail_from_address' => '{{ .Values.mail.fromAddress | replace "\\" "\\\\" | replace "'" "\\'" }}',
+      'mail_domain'       => '{{ .Values.mail.domain      | replace "\\" "\\\\" | replace "'" "\\'" }}',
+      {{- with .Values.mail.timeout }}
+      'mail_smtptimeout'  => {{ . | int }},
+      {{- end }}
+      {{- if and $authName $authPass }}
+      // Auth on: _validate.tpl guarantees BOTH secrets are present.
+      'mail_smtpauth'     => true,
+      'mail_smtpname'     => trim(file_get_contents('/nc-secrets/mail/name')),
+      'mail_smtppassword' => trim(file_get_contents('/nc-secrets/mail/password')),
+      {{- else }}
+      // Always authoritative: an explicit false overrides any stale prior value.
+      'mail_smtpauth'     => false,
+      {{- end }}
+      {{- /* TLS precedence: raw streamOptions wins; else verifyPeer:false expands
+             to the disable-verification array. base64 so single-quotes/backslashes
+             in operator values can't break out of the single-quoted PHP string
+             literal or corrupt JSON escapes (single-quoted PHP only honours \\ and \'). */}}
+      {{- if .Values.mail.streamOptions }}
+      'mail_smtpstreamoptions' => json_decode(base64_decode('{{ .Values.mail.streamOptions | toJson | b64enc }}'), true),
+      {{- else if not .Values.mail.tls.verifyPeer }}
+      'mail_smtpstreamoptions' => ['ssl' => ['verify_peer' => false, 'verify_peer_name' => false, 'allow_self_signed' => true]],
+      {{- end }}
+    ]);
+    {{- end }}
+
+  config.php.tpl: |
+    <?php
+    // Tells Nextcloud the config dir is read-only at runtime; without this `occ`
+    // tries to write a token and fails with permission errors. The lifecycle
+    // and post-upgrade Jobs strip this line in their writable copy because they DO need
+    // occ to mutate config during bootstrap/upgrade.
+    $CONFIG = array_merge($CONFIG ?? [], [
+      'installed'       => true,
+      'version'         => '${NC_VERSION}',
+      'config_is_read_only' => true,
+      // Skip the 0770-on-data-dir check. With S3 primary storage no real user
+      // data lives in /var/www/html/data, and that dir is a per-pod emptyDir
+      // we can't chmod from an unprivileged init container anyway.
+      'check_data_directory_permissions' => false,
+      'default_certificates_bundle_path' => '{{ include "nextcloud.systemCaBundlePath" . }}',
+      'trusted_domains' => [
+        {{ include "nextcloud.phpString" .Values.publicHost }},
+        {{- range .Values.trustedDomains }}
+        {{ include "nextcloud.phpString" . }},
+        {{- end }}
+        {{ include "nextcloud.phpString" (printf "%s.%s.svc.%s" (include "nextcloud.componentName" (dict "Root" . "Component" "web")) .Release.Namespace .Values.global.clusterDomain) }},
+      ],
+      'datadirectory' => '/var/www/html/data',
+    ]);
+
+  render.sh: |
+    #!/bin/sh
+    # Rendered at pod start by an init container. Reads secret files from the
+    # nc-secrets projected volume and produces /config-rendered/*.config.php
+    # for the main container to mount.
+    set -eu
+
+    SRC=/config-tpl
+    DST=/config-rendered
+
+    # NC's needUpgrade() compares the image's version.php to config.php's
+    # 'version' key. With our read-only config, occ never writes that key, so
+    # every fresh pod thinks an upgrade is pending — which triggers the "Cannot
+    # write into config" hard error. Pull the version directly from the image
+    # so it always matches the running code.
+    NC_VERSION=$(php -r 'require "/usr/src/nextcloud/version.php"; echo implode(".", $OC_Version);')
+    export NC_VERSION
+
+    # envsubst is called with an explicit allow-list — without it `$CONFIG`
+    # (a PHP variable name in the templates) gets blown away because envsubst
+    # sees `$CONFIG` as a shell variable. Only config.php.tpl still uses
+    # $NC_VERSION; all other snippets read secrets via file_get_contents and
+    # contain no shell-substituted variables.
+    SUBST_VARS='$NC_VERSION'
+
+    # Glob deliberately matches both `*.config.php.tpl` (database, instance, …)
+    # and bare `config.php.tpl` — the leading-dot form would skip the latter.
+    for tpl in "$SRC"/*config.php.tpl; do
+      name=$(basename "$tpl" .tpl)
+      envsubst "$SUBST_VARS" < "$tpl" > "$DST/$name"
+    done
+
+    urlencode() {
+      php -r 'echo rawurlencode($argv[1]);' "$1"
+    }
+
+    # Redis session save_path is a static PHP ini (not config.php) so it cannot
+    # use file_get_contents — build it from the mounted secret files.
+    NC_REDIS_HOST=$(cat /nc-secrets/redis/host)
+    NC_REDIS_PORT=$(cat /nc-secrets/redis/port)
+    NC_REDIS_PASSWORD=$(cat /nc-secrets/redis/password)
+    NC_REDIS_PASSWORD_ENC=$(urlencode "$NC_REDIS_PASSWORD")
+    {{ if .Values.redis.tls.enabled }}
+    redis_session_host="$NC_REDIS_HOST"
+    case "$redis_session_host" in
+      redis://*) redis_session_host="${redis_session_host#redis://}" ;;
+      rediss://*) redis_session_host="${redis_session_host#rediss://}" ;;
+      tls://*) redis_session_host="${redis_session_host#tls://}" ;;
+    esac
+    redis_session_host="tls://$redis_session_host"
+    printf 'session.save_path = "%s:%s?auth=%s&database=1&stream[cafile]={{ include "nextcloud.systemCaBundlePath" . }}&stream[verify_peer]=1&stream[verify_peer_name]=1"\n' \
+      "$redis_session_host" "$NC_REDIS_PORT" "$NC_REDIS_PASSWORD_ENC" \
+      > /php-conf-d-rendered/zz-redis-session-path.ini
+    {{ else }}
+    printf 'session.save_path = "tcp://%s:%s?auth=%s&database=1"\n' \
+      "$NC_REDIS_HOST" "$NC_REDIS_PORT" "$NC_REDIS_PASSWORD_ENC" \
+      > /php-conf-d-rendered/zz-redis-session-path.ini
+    {{ end }}
+
+    # Seed the data emptyDir. NC checks for a `.ncdata` marker on every boot
+    # and a parent dir mode 0770 (group-writable, world-inaccessible). Each
+    # pod gets a fresh emptyDir, so we have to (re)create the marker every
+    # time. With S3 primary storage no real user data lives here.
+    : > /scratch-data/.ncdata
+    echo '# Nextcloud data directory' > /scratch-data/.ncdata
+    chmod 0770 /scratch-data 2>/dev/null || true
+
+    echo "Rendered files in $DST:"
+    ls -la "$DST"

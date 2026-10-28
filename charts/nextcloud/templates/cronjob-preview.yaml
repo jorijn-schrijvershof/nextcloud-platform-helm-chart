@@ -1,0 +1,73 @@
+{{- if include "nextcloud.previews.dedicatedCronJobEnabled" . -}}
+{{- $component := "preview" -}}
+{{- $w := include "nextcloud.mergeWorkload" (dict "Root" . "Component" $component) | fromYaml -}}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "nextcloud.componentName" (dict "Root" . "Component" $component) }}
+  labels:
+    {{- include "nextcloud.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/component: {{ $component }}
+spec:
+  schedule: {{ .Values.preview.schedule | quote }}
+  # The upgrade orchestrator patches this to true during schema-changing
+  # upgrades; render false so Helm's three-way merge can recover it.
+  suspend: false
+  concurrencyPolicy: {{ .Values.preview.concurrencyPolicy }}
+  successfulJobsHistoryLimit: {{ .Values.preview.successfulJobsHistoryLimit }}
+  failedJobsHistoryLimit: {{ .Values.preview.failedJobsHistoryLimit }}
+  jobTemplate:
+    spec:
+      backoffLimit: {{ .Values.preview.backoffLimit }}
+      activeDeadlineSeconds: {{ .Values.preview.activeDeadlineSeconds }}
+      template:
+        metadata:
+          labels:
+            {{- include "nextcloud.selectorLabels" (dict "Root" . "Component" $component) | nindent 12 }}
+            {{- with $w.podLabels }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          annotations:
+            checksum/config:   {{ include (print $.Template.BasePath "/configmap-config.yaml") . | sha256sum }}
+            checksum/rendered: {{ include (print $.Template.BasePath "/configmap-rendered-config.yaml") . | sha256sum }}
+            {{- with $w.podAnnotations }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+        spec:
+          restartPolicy: Never
+          {{- include "nextcloud.podSpec" (dict "Root" . "Component" $component) | nindent 10 }}
+          initContainers:
+            {{- include "nextcloud.renderConfigInitContainer" . | nindent 12 }}
+            {{- with include "nextcloud.extraInitContainers" (dict "Root" . "Component" $component) }}
+            {{- . | nindent 12 }}
+            {{- end }}
+          containers:
+            - name: preview
+              image: {{ include "nextcloud.image" . }}
+              imagePullPolicy: {{ .Values.image.pullPolicy }}
+              {{- include "nextcloud.containerCommon" (dict "Root" . "Component" $component) | nindent 14 }}
+              command: ["php", "/var/www/html/occ", "preview:pre-generate"]
+              env:
+                # ImageMagick needs a writable tmpdir while the container root
+                # filesystem stays read-only.
+                - { name: MAGICK_TMPDIR, value: "/tmp" }
+                {{- with include "nextcloud.extraEnv" (dict "Root" . "Component" $component) }}
+                {{- . | nindent 16 }}
+                {{- end }}
+              resources:
+                {{- toYaml $w.resources | nindent 16 }}
+              volumeMounts:
+                {{- include "nextcloud.configVolumeMounts" . | nindent 16 }}
+                {{- include "nextcloud.scratchVolumeMounts" . | nindent 16 }}
+                {{- with include "nextcloud.extraVolumeMounts" (dict "Root" . "Component" $component) }}
+                {{- . | nindent 16 }}
+                {{- end }}
+            {{- with include "nextcloud.extraContainers" (dict "Root" . "Component" $component) }}
+            {{- . | nindent 12 }}
+            {{- end }}
+          volumes:
+            {{- include "nextcloud.configVolumes" . | nindent 12 }}
+            {{- with include "nextcloud.extraVolumes" (dict "Root" . "Component" $component) }}
+            {{- . | nindent 12 }}
+            {{- end }}
+{{- end -}}

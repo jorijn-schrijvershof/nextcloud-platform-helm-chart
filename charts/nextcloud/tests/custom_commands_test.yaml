@@ -1,0 +1,115 @@
+suite: customCommands
+templates:
+  - job-apps.yaml
+  - configmap-config.yaml
+  - configmap-rendered-config.yaml
+release:
+  name: testrelease
+  namespace: nextcloud
+  revision: 1
+values:
+  - ../ci/values-minimal.yaml
+tests:
+  - it: renders the apps Job when only customCommands.commands is set
+    template: job-apps.yaml
+    set:
+      apps:
+        enable: []
+      notifyPush:
+        replicas: 0
+      previews:
+        generator:
+          mode: disabled
+      customCommands:
+        commands:
+          - php /var/www/html/occ config:app:set drawio DrawioUrl --value=https://drawio.example.com
+    asserts:
+      - hasDocuments:
+          count: 1
+
+  - it: renders custom commands verbatim in the apps Job script
+    template: job-apps.yaml
+    set:
+      customCommands:
+        commands:
+          - php /var/www/html/occ config:app:set drawio DrawioUrl --value=https://drawio.example.com
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'php /var/www/html/occ config:app:set drawio DrawioUrl --value=https://drawio\.example\.com'
+
+  - it: runs custom commands after the chart's own app block
+    template: job-apps.yaml
+    set:
+      customCommands:
+        commands:
+          - php /var/www/html/occ config:app:set drawio DrawioUrl --value=https://drawio.example.com
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'DrawioUrl[\s\S]*App configuration complete\.'
+
+  - it: does not render the apps Job when previewgenerator management is disabled and nothing else is configured
+    template: job-apps.yaml
+    set:
+      apps:
+        enable: []
+        disable: []
+      collabora:
+        url: ""
+      clamav:
+        enabled: false
+      notifyPush:
+        replicas: 0
+      previews:
+        generator:
+          mode: disabled
+      customCommands:
+        commands: []
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: injects customCommands.extraEnv into the apps container
+    template: job-apps.yaml
+    set:
+      customCommands:
+        commands:
+          - php /var/www/html/occ config:app:set integration_foo api_key --value="${FOO_API_KEY}"
+        extraEnv:
+          - name: FOO_API_KEY
+            valueFrom:
+              secretKeyRef:
+                name: foo-secrets
+                key: api-key
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: FOO_API_KEY
+            valueFrom:
+              secretKeyRef:
+                name: foo-secrets
+                key: api-key
+
+  - it: renders an env block from customCommands.extraEnv even without OIDC
+    template: job-apps.yaml
+    set:
+      customCommands:
+        commands:
+          - php /var/www/html/occ config:system:set foo --value=bar
+        extraEnv:
+          - name: FOO_REGION
+            valueFrom:
+              configMapKeyRef:
+                name: foo-config
+                key: region
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: FOO_REGION
+            valueFrom:
+              configMapKeyRef:
+                name: foo-config
+                key: region

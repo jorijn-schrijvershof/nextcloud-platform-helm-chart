@@ -1,0 +1,17 @@
+# Gateway API overlay. The Gateway and listener are operator-owned.
+
+publicHost: cloud.example.test
+trustedProxies:
+  - 10.42.0.20/32
+
+routing:
+  gateway:
+    enabled: true
+    name: public-gateway
+    namespace: gateway-system
+    sectionName: https
+
+notifyPush:
+  routing:
+    mode: hostname
+    host: push.cloud.example.test

@@ -1,0 +1,148 @@
+suite: values schema and naming contract
+release:
+  name: testrelease
+  namespace: nextcloud
+  revision: 1
+templates:
+  - service-web.yaml
+  - deployment-web.yaml
+  - configmap-config.yaml
+  - configmap-rendered-config.yaml
+  - configmap-nginx.yaml
+  - configmap-php-ini.yaml
+values:
+  - ../ci/values-minimal.yaml
+tests:
+  - it: applies name overrides while keeping web Service selectors coherent
+    template: service-web.yaml
+    set:
+      nameOverride: nc
+      fullnameOverride: explicit-nextcloud
+    asserts:
+      - equal:
+          path: metadata.name
+          value: explicit-nextcloud-web
+      - equal:
+          path: metadata.labels["app.kubernetes.io/name"]
+          value: nc
+      - equal:
+          path: spec.selector["app.kubernetes.io/name"]
+          value: nc
+      - equal:
+          path: spec.selector["app.kubernetes.io/instance"]
+          value: testrelease
+      - equal:
+          path: spec.selector["app.kubernetes.io/component"]
+          value: web
+
+  - it: applies name overrides while keeping web Deployment selectors coherent
+    template: deployment-web.yaml
+    set:
+      nameOverride: nc
+      fullnameOverride: explicit-nextcloud
+    asserts:
+      - equal:
+          path: metadata.name
+          value: explicit-nextcloud-web
+      - equal:
+          path: metadata.labels["app.kubernetes.io/name"]
+          value: nc
+      - equal:
+          path: spec.selector.matchLabels["app.kubernetes.io/name"]
+          value: nc
+      - equal:
+          path: spec.selector.matchLabels["app.kubernetes.io/instance"]
+          value: testrelease
+      - equal:
+          path: spec.selector.matchLabels["app.kubernetes.io/component"]
+          value: web
+      - equal:
+          path: spec.template.metadata.labels["app.kubernetes.io/name"]
+          value: nc
+      - equal:
+          path: spec.template.metadata.labels["app.kubernetes.io/instance"]
+          value: testrelease
+      - equal:
+          path: spec.template.metadata.labels["app.kubernetes.io/component"]
+          value: web
+
+  - it: accepts the php tuning API and renders custom snippets
+    template: configmap-php-ini.yaml
+    set:
+      php:
+        uploadLimit: 8G
+        postMaxSize: 9G
+        tmpSizeLimit: 24Gi
+        customIni:
+          zzz-custom.ini: |-
+            max_input_vars = 12000
+      web:
+        fpm:
+          customConfigs:
+            zzz-custom-fpm.conf: |-
+              [www]
+              pm.status_path = /custom-status
+    asserts:
+      - matchRegex:
+          path: data["zz-nextcloud-runtime.ini"]
+          pattern: "upload_max_filesize = 8G"
+      - matchRegex:
+          path: data["zz-nextcloud-runtime.ini"]
+          pattern: "post_max_size = 9G"
+      - matchRegex:
+          path: data["zzz-custom.ini"]
+          pattern: "max_input_vars = 12000"
+      - matchRegex:
+          path: data["zzz-custom-fpm.conf"]
+          pattern: "pm.status_path = /custom-status"
+
+  - it: schema rejects the removed jobs.waitForDb.image API
+    template: deployment-web.yaml
+    set:
+      jobs.waitForDb.image.repository: example.com/postgres
+    asserts:
+      - failedTemplate:
+          errorPattern: "additional properties 'waitForDb' not allowed"
+
+  - it: schema rejects the removed jobs.install API
+    template: deployment-web.yaml
+    set:
+      jobs.install.resources:
+        requests: { cpu: 25m, memory: 128Mi }
+    asserts:
+      - failedTemplate:
+          errorPattern: "additional properties 'install' not allowed"
+
+  - it: schema rejects removed jobs.upgrade workload settings
+    template: deployment-web.yaml
+    set:
+      jobs.upgrade.resources:
+        requests: { cpu: 25m, memory: 128Mi }
+    asserts:
+      - failedTemplate:
+          errorPattern: "jobs.upgrade|additional properties 'resources' not allowed"
+
+  - it: schema rejects the removed database.tls API
+    template: deployment-web.yaml
+    set:
+      database.tls.enabled: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "database|additional properties 'tls' not allowed"
+
+  - it: schema rejects non-boolean Redis TLS enabled
+    template: deployment-web.yaml
+    set:
+      redis.tls.enabled: "yes"
+    asserts:
+      - failedTemplate:
+          errorPattern: "redis.tls.enabled|Invalid type"
+
+  - it: schema requires a name for each IngressRoute middleware reference
+    template: deployment-web.yaml
+    set:
+      routing.ingressRoute.middlewares:
+        - namespace: traefik-system
+    asserts:
+      - failedTemplate:
+          errorPattern: "routing.ingressRoute.middlewares.0|name is required"

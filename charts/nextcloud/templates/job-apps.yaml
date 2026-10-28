@@ -1,0 +1,76 @@
+{{- $commands := include "nextcloud.appsJob.commands" . | trim -}}
+{{- if $commands -}}
+{{- $component := "apps" -}}
+{{- $w := include "nextcloud.mergeWorkload" (dict "Root" . "Component" $component) | fromYaml -}}
+{{- $env := include "nextcloud.appsJob.env" (dict "Root" . "Component" $component) | trim -}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "nextcloud.fullname" . }}-apps-{{ .Release.Revision }}
+  labels:
+    {{- include "nextcloud.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/component: {{ $component }}
+  annotations:
+    {{- if .Values.gitops.argocd.enabled }}
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/sync-wave: "-5"
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation,HookSucceeded
+    {{- else }}
+    "helm.sh/hook": post-install,post-upgrade
+    "helm.sh/hook-weight": "10"
+    "helm.sh/hook-delete-policy": hook-succeeded
+    {{- end }}
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: {{ .Values.jobs.apps.activeDeadlineSeconds }}
+  template:
+    metadata:
+      labels:
+        {{- include "nextcloud.selectorLabels" (dict "Root" . "Component" $component) | nindent 8 }}
+        {{- with $w.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with $w.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      restartPolicy: Never
+      {{- include "nextcloud.podSpec" (dict "Root" . "Component" $component) | nindent 6 }}
+      initContainers:
+        {{- include "nextcloud.renderConfigInitContainer" . | nindent 8 }}
+        {{- with include "nextcloud.extraInitContainers" (dict "Root" . "Component" $component) }}
+        {{- . | nindent 8 }}
+        {{- end }}
+      containers:
+        - name: configure-apps
+          image: {{ include "nextcloud.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- include "nextcloud.containerCommon" (dict "Root" . "Component" $component) | nindent 10 }}
+          command: ["sh","-c"]
+          args:
+            - |
+              set -eu
+{{ $commands | nindent 14 }}
+              echo "App configuration complete."
+          {{- if $env }}
+          env:
+{{ $env | nindent 12 }}
+          {{- end }}
+          resources:
+            {{- toYaml $w.resources | nindent 12 }}
+          volumeMounts:
+            {{- include "nextcloud.configVolumeMounts" . | nindent 12 }}
+            {{- include "nextcloud.scratchVolumeMounts" . | nindent 12 }}
+            {{- with include "nextcloud.extraVolumeMounts" (dict "Root" . "Component" $component) }}
+            {{- . | nindent 12 }}
+            {{- end }}
+        {{- with include "nextcloud.extraContainers" (dict "Root" . "Component" $component) }}
+        {{- . | nindent 8 }}
+        {{- end }}
+      volumes:
+        {{- include "nextcloud.configVolumes" . | nindent 8 }}
+        {{- with include "nextcloud.extraVolumes" (dict "Root" . "Component" $component) }}
+        {{- . | nindent 8 }}
+        {{- end }}
+{{- end -}}

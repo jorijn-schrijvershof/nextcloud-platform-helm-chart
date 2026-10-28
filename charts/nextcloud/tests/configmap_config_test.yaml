@@ -1,0 +1,274 @@
+suite: configmap-config
+release:
+  name: testrelease
+  namespace: nextcloud
+  revision: 1
+values:
+  - ../ci/values-minimal.yaml
+tests:
+  - it: reverseproxy.config.php does not contain overwriteprotocol
+    template: configmap-config.yaml
+    asserts:
+      - notMatchRegex:
+          path: data["reverseproxy.config.php"]
+          pattern: overwriteprotocol
+
+  - it: reverseproxy.config.php does not contain overwritehost
+    template: configmap-config.yaml
+    asserts:
+      - notMatchRegex:
+          path: data["reverseproxy.config.php"]
+          pattern: overwritehost
+
+  - it: reverseproxy.config.php contains overwrite.cli.url with publicHost
+    template: configmap-config.yaml
+    asserts:
+      - matchRegex:
+          path: data["reverseproxy.config.php"]
+          pattern: "'overwrite\\.cli\\.url' => 'https://cloud\\.example\\.com'"
+
+  - it: reverseproxy.config.php contains trusted_proxies
+    template: configmap-config.yaml
+    asserts:
+      - matchRegex:
+          path: data["reverseproxy.config.php"]
+          pattern: "'trusted_proxies'"
+
+  - it: reverseproxy.config.php contains forwarded_for_headers
+    template: configmap-config.yaml
+    asserts:
+      - matchRegex:
+          path: data["reverseproxy.config.php"]
+          pattern: "'forwarded_for_headers'"
+
+  - it: PHP config escapes single quotes in reverse proxy and app URLs
+    template: configmap-config.yaml
+    set:
+      publicHost: "cloud'example.com"
+      trustedProxies:
+        - "10.0.0.1'proxy"
+      collabora.url: "https://office.example.com'collab"
+    asserts:
+      - matchRegex:
+          path: data["reverseproxy.config.php"]
+          pattern: "'10\\.0\\.0\\.1\\\\'proxy',"
+      - matchRegex:
+          path: data["reverseproxy.config.php"]
+          pattern: "'overwrite\\.cli\\.url' => 'https://cloud\\\\'example\\.com'"
+      - matchRegex:
+          path: data["apps.config.php"]
+          pattern: "'collabora_public_url' => 'https://office\\.example\\.com\\\\'collab',"
+
+  - it: apps.config.php omits OIDC userinfo enrichment by default
+    template: configmap-config.yaml
+    asserts:
+      - notMatchRegex:
+          path: data["apps.config.php"]
+          pattern: "enrich_login_id_token_with_userinfo"
+
+  - it: apps.config.php enables OIDC userinfo enrichment as system config
+    template: configmap-config.yaml
+    set:
+      userOidc.enrichLoginIdTokenWithUserinfo: true
+    asserts:
+      - matchRegex:
+          path: data["apps.config.php"]
+          pattern: "\\$CONFIG\\['user_oidc'\\] = array_merge\\("
+      - matchRegex:
+          path: data["apps.config.php"]
+          pattern: "\\$CONFIG\\['user_oidc'\\] \\?\\? \\[\\]"
+      - matchRegex:
+          path: data["apps.config.php"]
+          pattern: "'enrich_login_id_token_with_userinfo' => true,"
+
+  - it: logging.config.php omits admin audit settings by default
+    template: configmap-config.yaml
+    asserts:
+      - notMatchRegex:
+          path: data["logging.config.php"]
+          pattern: "admin_audit"
+      - notMatchRegex:
+          path: data["logging.config.php"]
+          pattern: "logfile_audit"
+
+  - it: logging.config.php merges enabled admin audit events into errorlog
+    template: configmap-config.yaml
+    set:
+      logging.adminAudit.enabled: true
+    asserts:
+      - matchRegex:
+          path: data["logging.config.php"]
+          pattern: "\\$CONFIG\\['log\\.condition'\\] = array_merge\\("
+      - matchRegex:
+          path: data["logging.config.php"]
+          pattern: "\\$CONFIG\\['log\\.condition'\\]\\['apps'\\] \\?\\? \\[\\]"
+      - matchRegex:
+          path: data["logging.config.php"]
+          pattern: "\\['admin_audit'\\]"
+      - matchRegex:
+          path: data["logging.config.php"]
+          pattern: "\\$CONFIG\\['log_type_audit'\\] = 'errorlog';"
+      - notMatchRegex:
+          path: data["logging.config.php"]
+          pattern: "logfile_audit"
+
+  - it: nginx derives HTTPS from X-Forwarded-Proto instead of hardcoding
+    template: configmap-nginx.yaml
+    asserts:
+      - matchRegex:
+          path: data["nginx.conf"]
+          pattern: "map \\$http_x_forwarded_proto \\$fastcgi_https"
+      - matchRegex:
+          path: data["nginx.conf"]
+          pattern: "fastcgi_param HTTPS \\$fastcgi_https if_not_empty"
+      - notMatchRegex:
+          path: data["nginx.conf"]
+          pattern: "fastcgi_param HTTPS on"
+
+  - it: nginx root location preserves request URI via try_files
+    template: configmap-nginx.yaml
+    asserts:
+      - matchRegex:
+          path: data["nginx.conf"]
+          pattern: "location / \\{ try_files \\$uri \\$uri/ /index\\.php\\$request_uri; \\}"
+      # The bare `rewrite ^ /index.php` form drops the path and breaks
+      # PATH_INFO routing for /ocs-provider/ etc.
+      - notMatchRegex:
+          path: data["nginx.conf"]
+          pattern: "rewrite \\^ /index\\.php;"
+
+  - it: nginx index directive routes directory requests to the front controller
+    template: configmap-nginx.yaml
+    asserts:
+      # `try_files $uri $uri/ ...` matches real app directories (e.g.
+      # /apps/dashboard/) before the /index.php fallback; the index directive
+      # must carry an /index.php$request_uri entry or nginx 403s with
+      # "directory index forbidden" instead of routing to the front controller.
+      - matchRegex:
+          path: data["nginx.conf"]
+          pattern: "index index\\.php index\\.html /index\\.php\\$request_uri;"
+
+  - it: nginx php block keeps ocs-provider reachable via legacy rewrite
+    template: configmap-nginx.yaml
+    asserts:
+      - matchRegex:
+          path: data["nginx.conf"]
+          pattern: "rewrite \\^/\\(\\?!index\\|remote\\|public.*oc\\[ms\\]-provider"
+
+  - it: nginx emits the five baseline security headers with secure defaults
+    template: configmap-nginx.yaml
+    asserts:
+      - matchRegex:
+          path: data["nginx.conf"]
+          pattern: 'add_header X-Content-Type-Options "nosniff" always;'
+      - matchRegex:
+          path: data["nginx.conf"]
+          pattern: 'add_header X-Robots-Tag "noindex, nofollow" always;'
+      - matchRegex:
+          path: data["nginx.conf"]
+          pattern: 'add_header X-Frame-Options "SAMEORIGIN" always;'
+      - matchRegex:
+          path: data["nginx.conf"]
+          pattern: 'add_header X-Permitted-Cross-Domain-Policies "none" always;'
+      - matchRegex:
+          path: data["nginx.conf"]
+          pattern: 'add_header Referrer-Policy "no-referrer" always;'
+
+  - it: nginx does NOT emit HSTS (TLS terminates at the edge, not this nginx)
+    template: configmap-nginx.yaml
+    asserts:
+      - notMatchRegex:
+          path: data["nginx.conf"]
+          pattern: 'Strict-Transport-Security'
+
+  - it: nginx lets a single header value be overridden
+    template: configmap-nginx.yaml
+    set:
+      web.nginx.headers.xFrameOptions: "DENY"
+    asserts:
+      - matchRegex:
+          path: data["nginx.conf"]
+          pattern: 'add_header X-Frame-Options "DENY" always;'
+      - notMatchRegex:
+          path: data["nginx.conf"]
+          pattern: 'add_header X-Frame-Options "SAMEORIGIN" always;'
+
+  - it: nginx omits a single header when its value is set to empty string
+    template: configmap-nginx.yaml
+    set:
+      web.nginx.headers.referrerPolicy: ""
+    asserts:
+      - notMatchRegex:
+          path: data["nginx.conf"]
+          pattern: 'add_header Referrer-Policy'
+
+  - it: nginx drops the whole header block when headers.enabled is false
+    template: configmap-nginx.yaml
+    set:
+      web.nginx.headers.enabled: false
+    asserts:
+      - notMatchRegex:
+          path: data["nginx.conf"]
+          pattern: 'add_header X-Content-Type-Options'
+      - notMatchRegex:
+          path: data["nginx.conf"]
+          pattern: 'add_header Referrer-Policy'
+
+  - it: backgroundjobs.config.php sets maintenance_window_start to the default 1
+    template: configmap-config.yaml
+    asserts:
+      - matchRegex:
+          path: data["backgroundjobs.config.php"]
+          pattern: "'maintenance_window_start' => 1,"
+
+  - it: maintenance_window_start renders as a bare integer (no quotes)
+    template: configmap-config.yaml
+    asserts:
+      - matchRegex:
+          path: data["backgroundjobs.config.php"]
+          pattern: "'maintenance_window_start' => [0-9]+,"
+
+  - it: maintenance_window_start honours an override
+    template: configmap-config.yaml
+    set:
+      maintenanceWindowStart: 9
+    asserts:
+      - matchRegex:
+          path: data["backgroundjobs.config.php"]
+          pattern: "'maintenance_window_start' => 9,"
+      - notMatchRegex:
+          path: data["backgroundjobs.config.php"]
+          pattern: "'maintenance_window_start' => 1,"
+
+  - it: maintenance_window_start renders correctly when set to 0 (midnight UTC)
+    template: configmap-config.yaml
+    set:
+      maintenanceWindowStart: 0
+    asserts:
+      - matchRegex:
+          path: data["backgroundjobs.config.php"]
+          pattern: "'maintenance_window_start' => 0,"
+
+  - it: localization.config.php omits default_phone_region by default
+    template: configmap-config.yaml
+    asserts:
+      - notMatchRegex:
+          path: data["localization.config.php"]
+          pattern: "default_phone_region"
+
+  - it: localization.config.php sets default_phone_region when configured
+    template: configmap-config.yaml
+    set:
+      defaultPhoneRegion: "NL"
+    asserts:
+      - matchRegex:
+          path: data["localization.config.php"]
+          pattern: "'default_phone_region' => 'NL',"
+
+  - it: schema rejects a lowercase defaultPhoneRegion
+    template: configmap-config.yaml
+    set:
+      defaultPhoneRegion: "nl"
+    asserts:
+      - failedTemplate:
+          errorPattern: "/defaultPhoneRegion"

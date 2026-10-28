@@ -1,0 +1,164 @@
+suite: argocd
+templates:
+  - serviceaccount.yaml
+  - job-lifecycle.yaml
+  - job-apps.yaml
+  - job-post-upgrade.yaml
+  - configmap-config.yaml
+  - configmap-rendered-config.yaml
+  - configmap-php-ini.yaml
+  - rbac-upgrade.yaml
+release:
+  name: testrelease
+  namespace: nextcloud
+  revision: 3
+values:
+  - ../ci/values-minimal.yaml
+set:
+  gitops.argocd.enabled: true
+tests:
+  - it: regular ServiceAccount uses Argo sync wave
+    template: serviceaccount.yaml
+    asserts:
+      - equal:
+          path: kind
+          value: ServiceAccount
+      - equal:
+          path: metadata.annotations["argocd.argoproj.io/sync-wave"]
+          value: "-20"
+
+  - it: lifecycle Job uses Argo hook annotations
+    template: job-lifecycle.yaml
+    asserts:
+      - equal:
+          path: metadata.name
+          value: testrelease-nextcloud-lifecycle
+      - equal:
+          path: metadata.annotations["argocd.argoproj.io/hook"]
+          value: Sync
+      - equal:
+          path: metadata.annotations["argocd.argoproj.io/sync-wave"]
+          value: "-10"
+      - equal:
+          path: metadata.annotations["argocd.argoproj.io/hook-delete-policy"]
+          value: BeforeHookCreation
+      - notExists:
+          path: metadata.annotations["helm.sh/hook"]
+
+  - it: Helm lifecycle Job name preserves lifecycle and revision suffix for long names
+    template: job-lifecycle.yaml
+    set:
+      fullnameOverride: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      gitops.argocd.enabled: false
+    asserts:
+      - matchRegex:
+          path: metadata.name
+          pattern: '-lifecycle-3$'
+
+  - it: Argo lifecycle Job name preserves lifecycle suffix for long names
+    template: job-lifecycle.yaml
+    set:
+      fullnameOverride: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      gitops.argocd.enabled: true
+    asserts:
+      - matchRegex:
+          path: metadata.name
+          pattern: '-lifecycle$'
+
+  - it: config ConfigMap uses Argo sync wave
+    template: configmap-config.yaml
+    asserts:
+      - equal:
+          path: metadata.annotations["argocd.argoproj.io/sync-wave"]
+          value: "-20"
+      - notExists:
+          path: metadata.annotations["helm.sh/hook"]
+
+  - it: rendered config ConfigMap uses Argo sync wave
+    template: configmap-rendered-config.yaml
+    asserts:
+      - equal:
+          path: metadata.annotations["argocd.argoproj.io/sync-wave"]
+          value: "-20"
+      - notExists:
+          path: metadata.annotations["helm.sh/hook"]
+
+  - it: PHP ini ConfigMap uses Argo sync wave
+    template: configmap-php-ini.yaml
+    asserts:
+      - equal:
+          path: metadata.annotations["argocd.argoproj.io/sync-wave"]
+          value: "-20"
+      - notExists:
+          path: metadata.annotations["helm.sh/hook"]
+
+  - it: upgrade ServiceAccount uses Argo sync wave
+    documentIndex: 0
+    template: rbac-upgrade.yaml
+    asserts:
+      - equal:
+          path: kind
+          value: ServiceAccount
+      - equal:
+          path: metadata.annotations["argocd.argoproj.io/sync-wave"]
+          value: "-20"
+      - notExists:
+          path: metadata.annotations["helm.sh/hook"]
+
+  - it: upgrade Role uses Argo sync wave
+    documentIndex: 1
+    template: rbac-upgrade.yaml
+    asserts:
+      - equal:
+          path: kind
+          value: Role
+      - equal:
+          path: metadata.annotations["argocd.argoproj.io/sync-wave"]
+          value: "-20"
+      - notExists:
+          path: metadata.annotations["helm.sh/hook"]
+
+  - it: upgrade RoleBinding uses Argo sync wave
+    documentIndex: 2
+    template: rbac-upgrade.yaml
+    asserts:
+      - equal:
+          path: kind
+          value: RoleBinding
+      - equal:
+          path: metadata.annotations["argocd.argoproj.io/sync-wave"]
+          value: "-20"
+      - notExists:
+          path: metadata.annotations["helm.sh/hook"]
+
+  - it: apps Job uses Argo sync hook after lifecycle
+    template: job-apps.yaml
+    set:
+      apps.enable: [files]
+    asserts:
+      - equal:
+          path: metadata.annotations["argocd.argoproj.io/hook"]
+          value: Sync
+      - equal:
+          path: metadata.annotations["argocd.argoproj.io/sync-wave"]
+          value: "-5"
+      - equal:
+          path: metadata.annotations["argocd.argoproj.io/hook-delete-policy"]
+          value: BeforeHookCreation,HookSucceeded
+      - notExists:
+          path: metadata.annotations["helm.sh/hook"]
+
+  - it: post-upgrade Job uses Argo sync hook after app reconciliation
+    template: job-post-upgrade.yaml
+    asserts:
+      - equal:
+          path: metadata.annotations["argocd.argoproj.io/hook"]
+          value: Sync
+      - equal:
+          path: metadata.annotations["argocd.argoproj.io/sync-wave"]
+          value: "-4"
+      - equal:
+          path: metadata.annotations["argocd.argoproj.io/hook-delete-policy"]
+          value: BeforeHookCreation
+      - notExists:
+          path: metadata.annotations["helm.sh/hook"]

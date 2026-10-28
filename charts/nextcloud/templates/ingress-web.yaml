@@ -1,0 +1,44 @@
+{{- if .Values.routing.ingress.enabled }}
+{{- /* Web frontend only. notify_push is a separate Ingress object
+       (ingress-notify-push.yaml) so its host/path stay off the web `/` rule.
+       NOTE: routing.ingress.annotations is shared by both objects — in subpath
+       mode the nginx rewrite-target you add for notify_push also lands here, so
+       prefer hostname mode (the portable default) on nginx. */ -}}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "nextcloud.componentName" (dict "Root" . "Component" "web") }}
+  labels:
+    {{- include "nextcloud.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/component: web
+    {{- with .Values.routing.ingress.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- with .Values.routing.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.routing.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- if .Values.routing.ingress.tls.enabled }}
+  tls:
+    - secretName: {{ .Values.routing.ingress.tls.secretName }}
+      hosts:
+        {{- range (.Values.routing.ingress.tls.hosts | default (list .Values.publicHost)) }}
+        - {{ . | quote }}
+        {{- end }}
+  {{- end }}
+  rules:
+    - host: {{ .Values.publicHost | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: {{ .Values.routing.ingress.pathType }}
+            backend:
+              service:
+                name: {{ include "nextcloud.componentName" (dict "Root" . "Component" "web") }}
+                port:
+                  number: {{ include "nextcloud.componentPort" (dict "Component" "web") }}
+{{- end }}
