@@ -3,6 +3,8 @@
 Unofficial, highly opinionated high-availability Helm chart for Nextcloud on
 Kubernetes.
 
+Built and maintained by [Jorijn Schrijvershof](https://jorijn.com).
+
 This project is not affiliated with Nextcloud GmbH. It is built for operators
 who want a contract-driven, high-availability Nextcloud runtime on Kubernetes
 with external PostgreSQL, Redis, S3-compatible primary storage, rolling web
@@ -13,7 +15,7 @@ pods, dedicated background workloads, and a compliant Nextcloud FPM image.
 **Proof of concept, not actively maintained.** This chart runs in production,
 but it is published as a reference implementation. There is no support, no
 release schedule, and no prebuilt runtime image: build your own from the
-[image template](https://code.jorijn.dev/nextcloud-platform/image-template).
+[image template](https://github.com/jorijn-schrijvershof/nextcloud-platform-image-template).
 Issues and pull requests are welcome but may go unanswered. Forks are
 encouraged.
 
@@ -21,7 +23,7 @@ encouraged.
 
 The canonical repository is:
 
-- <https://code.jorijn.dev/nextcloud-platform/helm-chart>
+- <https://github.com/jorijn-schrijvershof/nextcloud-platform-helm-chart>
 
 ## What This Repo Contains
 

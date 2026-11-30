@@ -32,7 +32,7 @@ gitops:
 # -- Compliant Nextcloud FPM runtime image. See docs/image-contract.md.
 image:
   # -- Image repository.
-  repository: code.jorijn.dev/nextcloud-platform/image-template
+  repository: ghcr.io/jorijn-schrijvershof/nextcloud-platform-image-template
   # -- Image tag (matches Nextcloud version + build number; e.g. "32.0.10-1").
   # Mutually exclusive with `digest` — set one, not both. _validate.tpl
   # enforces this.

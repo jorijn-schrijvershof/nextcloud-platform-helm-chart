@@ -95,7 +95,7 @@ chart values that wire specific clients:
   private CA trust for S3 and Collabora.
 - [`docs/ca-rotation.md`](docs/ca-rotation.md) covers CA rotation patterns.
 
-**Homepage:** <https://code.jorijn.dev/nextcloud-platform/helm-chart>
+**Homepage:** <https://github.com/jorijn-schrijvershof/nextcloud-platform-helm-chart>
 
 ## Maintainers
 
@@ -105,7 +105,7 @@ chart values that wire specific clients:
 
 ## Source Code
 
-* <https://code.jorijn.dev/nextcloud-platform/helm-chart>
+* <https://github.com/jorijn-schrijvershof/nextcloud-platform-helm-chart>
 
 ## Runtime Contracts
 
@@ -306,10 +306,10 @@ references before rendering.
 | global.priorityClassName | string | `""` | Default priorityClass. |
 | global.runtimeClassName | string | `""` | Default runtimeClassName (gVisor / Kata / etc.). Empty means "use cluster default RuntimeClass". |
 | global.tolerations | list | `[]` |  |
-| image | object | `{"digest":"","pullPolicy":"IfNotPresent","repository":"code.jorijn.dev/nextcloud-platform/image-template","tag":""}` | Compliant Nextcloud FPM runtime image. See docs/image-contract.md. |
+| image | object | `{"digest":"","pullPolicy":"IfNotPresent","repository":"ghcr.io/jorijn-schrijvershof/nextcloud-platform-image-template","tag":""}` | Compliant Nextcloud FPM runtime image. See docs/image-contract.md. |
 | image.digest | string | `""` | Image digest (sha256:...). When set, wins over `tag` and the image reference becomes `repo@sha256:...`. Recommended for production: pinned digests survive registry tag mutation. Mutually exclusive with `tag`. |
 | image.pullPolicy | string | `"IfNotPresent"` | Pull policy. |
-| image.repository | string | `"code.jorijn.dev/nextcloud-platform/image-template"` | Image repository. |
+| image.repository | string | `"ghcr.io/jorijn-schrijvershof/nextcloud-platform-image-template"` | Image repository. |
 | image.tag | string | `""` | Image tag (matches Nextcloud version + build number; e.g. "32.0.10-1"). Mutually exclusive with `digest` — set one, not both. _validate.tpl enforces this. |
 | imaginary | object | `{"args":[],"enabled":false,"extraContainers":[],"extraEnv":[],"extraInitContainers":[],"extraVolumeMounts":[],"extraVolumes":[],"image":{"digest":"","pullPolicy":"IfNotPresent","repository":"ghcr.io/nextcloud-releases/aio-imaginary","tag":"20260527_140826"},"podAnnotations":{},"podDisruptionBudget":{"maxUnavailable":1},"podLabels":{},"probes":{},"replicas":2,"resources":{"limits":{"ephemeral-storage":"2Gi","memory":"1Gi"},"requests":{"cpu":"250m","ephemeral-storage":"1Gi","memory":"256Mi"}},"runAsUser":65534,"strategy":{"rollingUpdate":{"maxSurge":"25%","maxUnavailable":"25%"},"type":"RollingUpdate"},"topologySpread":[{"maxSkew":1,"topologyKey":"kubernetes.io/hostname","whenUnsatisfiable":"ScheduleAnyway"}]}` | Imaginary image-preview service (optional). |
 | imaginary.args | list | `[]` | Extra Imaginary server arguments. The default AIO entrypoint already sets -return-size, -max-allowed-resolution, and listens on PORT=9000. Use this for custom flags or when replacing the image. |

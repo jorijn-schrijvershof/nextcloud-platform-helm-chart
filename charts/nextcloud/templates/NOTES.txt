@@ -109,4 +109,4 @@ Lifecycle notes:
   for background migrations to finish before starting the next major upgrade.
 
   Runbook:
-    https://code.jorijn.dev/nextcloud-platform/helm-chart/src/branch/main/charts/nextcloud/docs/upgrades
+    https://github.com/jorijn-schrijvershof/nextcloud-platform-helm-chart/blob/main/charts/nextcloud/docs/upgrades

@@ -1,5 +1,5 @@
 image:
-  repository: code.jorijn.dev/nextcloud-platform/image-template
+  repository: ghcr.io/jorijn-schrijvershof/nextcloud-platform-image-template
   tag: "32.0.10-1"
 
 publicHost: cloud.example.com

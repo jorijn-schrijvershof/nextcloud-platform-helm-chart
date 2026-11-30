@@ -43,7 +43,7 @@ It does not own custom image build scripts.
 14. Public docs describe current state. Do not reference private clusters or
     local hostnames.
 15. Runbook and chart-doc URLs in rendered output and public docs must point
-    at the canonical repository on code.jorijn.dev.
+    at the canonical repository on GitHub.
 
 ## Commit Hygiene
 
