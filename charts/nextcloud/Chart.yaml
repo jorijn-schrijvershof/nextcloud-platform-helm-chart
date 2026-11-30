@@ -7,9 +7,9 @@ description: |
 type: application
 version: 0.17.0
 appVersion: "32.0.10"
-home: https://code.jorijn.dev/nextcloud-platform/helm-chart
+home: https://github.com/jorijn/nextcloud-platform-helm-chart
 sources:
-  - https://code.jorijn.dev/nextcloud-platform/helm-chart
+  - https://github.com/jorijn/nextcloud-platform-helm-chart
 keywords:
   - nextcloud
   - ha
@@ -17,5 +17,6 @@ keywords:
   - traefik
   - gateway-api
 maintainers:
-  - name: jorijn
+  - name: Jorijn Schrijvershof
     email: jorijn@jorijn.com
+    url: https://jorijn.com
